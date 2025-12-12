@@ -43,7 +43,8 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                 notesClear: notes || null,
                 totpSecretClear: totpSecret || null,
                 url: url || null,
-                category
+                category,
+                isFavorite: false
             });
             onSuccess();
         } catch (err) {
