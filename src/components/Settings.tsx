@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
@@ -10,6 +10,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+interface BackupInfo {
+    filename: string;
+    size: number;
+    modified: string;
+}
+
 export default function Settings() {
     const language = useAppStore((state) => state.language);
     const setLanguage = useAppStore((state) => state.setLanguage);
@@ -19,8 +25,12 @@ export default function Settings() {
     const [showChangePassword, setShowChangePassword] = useState(false);
     const [changePwdForm, setChangePwdForm] = useState({ old: "", new: "", confirm: "" });
     const [changePwdError, setChangePwdError] = useState("");
+    const [backupList, setBackupList] = useState<BackupInfo[]>([]);
 
-
+    // Load backup list on mount
+    useEffect(() => {
+        invoke<BackupInfo[]>("list_backups").then(setBackupList).catch(console.error);
+    }, []);
 
 
     const handleChangePassword = async () => {
@@ -248,6 +258,77 @@ export default function Settings() {
                     </div>
                 </div>
             )}
+
+
+
+            {/* Backup Settings */}
+            <div className="bg-card/50 backdrop-blur-md rounded-xl border border-border/50 shadow-sm overflow-hidden">
+                <div className="p-4 border-b border-border/40">
+                    <h3 className="font-semibold flex items-center text-sm uppercase tracking-wider text-muted-foreground">
+                        <Database className="mr-2 h-4 w-4" />
+                        {t.settings.section_backup}
+                    </h3>
+                </div>
+                <div className="p-4 space-y-4">
+                    <Button
+                        variant="outline"
+                        className="w-full h-12 flex items-center justify-center gap-2 hover:bg-primary/5 hover:border-primary/50"
+                        onClick={async () => {
+                            setProcessing(true);
+                            try {
+                                await invoke("create_backup");
+                                toast.success(t.settings.backup_success);
+                                // Refresh backup list
+                                const list = await invoke<BackupInfo[]>("list_backups");
+                                setBackupList(list);
+                            } catch (e) {
+                                toast.error(String(e));
+                            } finally {
+                                setProcessing(false);
+                            }
+                        }}
+                        disabled={processing}
+                    >
+                        {processing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5" />}
+                        {t.settings.backup_now}
+                    </Button>
+
+                    <div className="border-t border-border/40 pt-4">
+                        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">{t.settings.backup_list}</h4>
+                        {backupList.length === 0 ? (
+                            <p className="text-sm text-muted-foreground text-center py-4">{t.settings.no_backups}</p>
+                        ) : (
+                            <div className="space-y-2 max-h-48 overflow-y-auto">
+                                {backupList.map((backup) => (
+                                    <div key={backup.filename} className="flex items-center justify-between bg-secondary/30 rounded-lg px-3 py-2">
+                                        <div className="flex flex-col">
+                                            <span className="text-xs font-mono text-foreground">{backup.filename}</span>
+                                            <span className="text-xs text-muted-foreground">{backup.modified} • {(backup.size / 1024).toFixed(1)} KB</span>
+                                        </div>
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            className="text-xs h-7 px-2 text-muted-foreground hover:text-primary"
+                                            onClick={async () => {
+                                                if (confirm(t.settings.backup_restore_confirm)) {
+                                                    try {
+                                                        await invoke("restore_backup", { filename: backup.filename });
+                                                        toast.success(t.settings.backup_restore_success);
+                                                    } catch (e) {
+                                                        toast.error(String(e));
+                                                    }
+                                                }
+                                            }}
+                                        >
+                                            {t.settings.backup_restore}
+                                        </Button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
 
 
 

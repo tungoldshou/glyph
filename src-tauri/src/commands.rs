@@ -11,6 +11,7 @@ pub struct VaultEntry {
     pub username: Option<String>,
     pub url: Option<String>,
     pub category: Option<String>,
+    pub notes_decrypted: Option<String>,
     pub is_favorite: bool,
     pub deleted_at: Option<String>,
     pub created_at: String,
@@ -102,21 +103,45 @@ pub async fn get_entries(
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
-    {
-        if state.key.lock().unwrap().is_none() {
-            return Err("Unauthorized".into());
-        }
-    }
+    let key = {
+        let guard = state.key.lock().unwrap();
+        guard.clone().ok_or("Unauthorized")?
+    };
 
     // Only fetch non-deleted entries
-    let rows = sqlx::query_as::<_, VaultEntry>(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
+    let rows = sqlx::query(
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at, encrypted_notes FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
     )
     .fetch_all(&db.pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows)
+    let mut entries = Vec::new();
+    for row in rows {
+        let notes_enc: Option<String> = row.get("encrypted_notes");
+        let notes_decrypted = match notes_enc {
+            Some(enc) => match encryption::decrypt(&enc, &key) {
+                Ok(dec) => Some(dec),
+                Err(_) => None, // Fail gracefully if decryption fails
+            },
+            None => None,
+        };
+
+        entries.push(VaultEntry {
+            id: row.get("id"),
+            title: row.get("title"),
+            username: row.get("username"),
+            url: row.get("url"),
+            category: row.get("category"),
+            notes_decrypted,
+            is_favorite: row.get("is_favorite"),
+            deleted_at: row.get("deleted_at"),
+            created_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+        });
+    }
+
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -124,21 +149,45 @@ pub async fn get_trash_entries(
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
-    {
-        if state.key.lock().unwrap().is_none() {
-            return Err("Unauthorized".into());
-        }
-    }
+    let key = {
+        let guard = state.key.lock().unwrap();
+        guard.clone().ok_or("Unauthorized")?
+    };
 
     // Only fetch deleted entries
-    let rows = sqlx::query_as::<_, VaultEntry>(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+    let rows = sqlx::query(
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at, encrypted_notes FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
     )
     .fetch_all(&db.pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows)
+    let mut entries = Vec::new();
+    for row in rows {
+        let notes_enc: Option<String> = row.get("encrypted_notes");
+        let notes_decrypted = match notes_enc {
+            Some(enc) => match encryption::decrypt(&enc, &key) {
+                Ok(dec) => Some(dec),
+                Err(_) => None, // Fail gracefully
+            },
+            None => None,
+        };
+
+        entries.push(VaultEntry {
+            id: row.get("id"),
+            title: row.get("title"),
+            username: row.get("username"),
+            url: row.get("url"),
+            category: row.get("category"),
+            notes_decrypted,
+            is_favorite: row.get("is_favorite"),
+            deleted_at: row.get("deleted_at"),
+            created_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+        });
+    }
+
+    Ok(entries)
 }
 
 #[tauri::command]

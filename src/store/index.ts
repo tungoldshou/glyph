@@ -7,6 +7,7 @@ export interface VaultEntry {
     username?: string
     url?: string
     category?: string
+    notes_decrypted?: string
     is_favorite: boolean
     deleted_at: string | null
     created_at: string

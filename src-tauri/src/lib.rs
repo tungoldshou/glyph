@@ -4,6 +4,7 @@ mod database;
 mod encryption;
 mod commands;
 mod state;
+mod backup;
 #[cfg(test)]
 mod encryption_tests;
 use database::DbState;
@@ -41,8 +42,10 @@ pub fn run() {
             commands::restore_entry,
             commands::permanent_delete_entry,
             commands::toggle_favorite,
+            backup::create_backup,
+            backup::list_backups,
+            backup::restore_backup,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
-

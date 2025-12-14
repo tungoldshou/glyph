@@ -35,7 +35,11 @@ export const translations = {
             button_new: "New Item",
             no_items: "No items found",
             header_settings: "Settings",
-            empty_trash: "Trash is empty"
+            empty_trash: "Trash is empty",
+            copy_username: "Copy Username",
+            copy_password: "Copy Password",
+            copy_totp: "Copy 2FA Code",
+            copy_url: "Copy URL"
         },
         create: {
             title: "New Item",
@@ -84,6 +88,14 @@ export const translations = {
             enable_touchid: "Enable Touch ID / Face ID",
             touchid_enabled: "Biometric Unlock Enabled",
             touchid_disabled: "Biometric Unlock Disabled",
+            section_backup: "Backup",
+            backup_now: "Backup Now",
+            backup_success: "Backup created successfully!",
+            backup_list: "Recent Backups",
+            backup_restore: "Restore",
+            backup_restore_confirm: "Restore this backup? Current data will be backed up first.",
+            backup_restore_success: "Backup restored successfully! Please restart the app.",
+            no_backups: "No backups yet",
         },
         detail: {
             updated: "Updated",
@@ -135,12 +147,16 @@ export const translations = {
             header_favorites: "收藏夹",
             header_trash: "回收站",
             header_new: "新建项目",
-            header_detail: "项目详情",
-            search_placeholder: "搜索",
+            header_detail: "详情",
+            search_placeholder: "搜索...",
             button_new: "新建项目",
-            no_items: "未找到项目",
+            no_items: "没找到项目",
             header_settings: "设置",
-            empty_trash: "回收站为空"
+            empty_trash: "回收站为空",
+            copy_username: "复制用户名",
+            copy_password: "复制密码",
+            copy_totp: "复制 2FA 验证码",
+            copy_url: "复制链接"
         },
         create: {
             title: "新建项目",
@@ -189,6 +205,14 @@ export const translations = {
             enable_touchid: "启用 Touch ID / Face ID",
             touchid_enabled: "已启用生物识别解锁",
             touchid_disabled: "已禁用生物识别解锁",
+            section_backup: "备份",
+            backup_now: "立即备份",
+            backup_success: "备份创建成功！",
+            backup_list: "最近备份",
+            backup_restore: "恢复",
+            backup_restore_confirm: "确认恢复此备份？当前数据将会先备份。",
+            backup_restore_success: "备份恢复成功！请重启应用。",
+            no_backups: "暂无备份",
         },
         detail: {
             updated: "更新于",

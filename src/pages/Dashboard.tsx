@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppStore, VaultEntry } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Plus, Search, Lock, Settings as SettingsIcon, LogOut, List as ListIcon } from "lucide-react";
+import { Plus, Search, Lock, Settings as SettingsIcon, LogOut, List as ListIcon, User, Key, FileText, Copy, Smartphone } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { translations } from "@/lib/i18n";
 import Fuse from 'fuse.js';
+import { toast } from "sonner";
+import * as OTPAuth from "otpauth";
 
 import EntryDetail from "../components/EntryDetail";
 import CreateEntry from "../components/CreateEntry";
@@ -114,6 +116,61 @@ export default function Dashboard() {
 
     const handleLogout = () => {
         setAuthenticated(false);
+    };
+
+    const copyToClipboard = async (text: string, label: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+            toast.success(`${label} copied`, { duration: 1500 });
+        } catch (err) {
+            console.error('Failed to copy', err);
+            toast.error(`Failed to copy ${label}`);
+        }
+    };
+
+    const handleCopyUsername = (e: React.MouseEvent, username: string) => {
+        e.stopPropagation();
+        copyToClipboard(username, "Username");
+    };
+
+    const handleCopyURL = (e: React.MouseEvent, url: string) => {
+        e.stopPropagation();
+        copyToClipboard(url, "URL");
+    };
+
+    const handleCopyPassword = async (e: React.MouseEvent, id: string) => {
+        e.stopPropagation();
+        try {
+            const detail: any = await invoke("get_entry", { id });
+            if (detail && detail.password_decrypted) {
+                await copyToClipboard(detail.password_decrypted, "Password");
+            }
+        } catch (err) {
+            console.error(err);
+            toast.error("Failed to fetch password");
+        }
+    };
+
+    const handleCopyTOTP = async (e: React.MouseEvent, id: string) => {
+        e.stopPropagation();
+        try {
+            const detail: any = await invoke("get_entry", { id });
+            if (detail && detail.totp_secret_decrypted) {
+                const totp = new OTPAuth.TOTP({
+                    secret: OTPAuth.Secret.fromBase32(detail.totp_secret_decrypted),
+                    algorithm: 'SHA1',
+                    digits: 6,
+                    period: 30
+                });
+                const token = totp.generate();
+                await copyToClipboard(token, "2FA Code");
+            } else {
+                toast.info("No 2FA configured for this entry");
+            }
+        } catch (err) {
+            console.error(err);
+            toast.error("Failed to generate 2FA code");
+        }
     };
 
     const currentList = view === "trash" ? trashEntries : entries;
@@ -261,36 +318,68 @@ export default function Dashboard() {
                                 animate={{ opacity: 1, scale: 1 }}
                                 exit={{ opacity: 0, scale: 0.98 }}
                                 transition={{ duration: 0.2 }}
-                                className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                                className="flex flex-col space-y-1"
                             >
                                 {currentList.map((entry) => (
                                     <div
                                         key={entry.id}
                                         className={cn(
-                                            "group relative bg-card hover:bg-accent/40 border border-border/40 hover:border-border/80 rounded-xl p-4 transition-all duration-200 cursor-pointer shadow-sm hover:shadow-md active:scale-[0.99]",
-                                            entry.is_favorite && "border-yellow-500/20 bg-yellow-50/5"
+                                            "group flex items-center bg-card hover:bg-accent/50 border border-transparent hover:border-border/40 rounded-lg p-2 transition-all duration-200 cursor-pointer active:scale-[0.99]",
+                                            entry.is_favorite && "bg-yellow-50/5 hover:bg-yellow-50/10"
                                         )}
                                         onClick={() => {
                                             setSelectedId(entry.id);
                                             setView("detail");
                                         }}
                                     >
-                                        <div className="flex justify-between items-start mb-2">
-                                            <div className="p-2 rounded-lg bg-blue-500/10 text-blue-500 group-hover:bg-blue-500 group-hover:text-white transition-colors">
-                                                {(() => {
-                                                    const cat = CATEGORIES.find(c => c.id === (entry.category || 'login'));
-                                                    const Icon = cat ? cat.icon : CATEGORIES[0].icon;
-                                                    return <Icon className="h-5 w-5" />;
-                                                })()}
-                                            </div>
-                                            {entry.is_favorite && <Star className="h-4 w-4 text-yellow-400 fill-yellow-400" />}
+                                        <div className="h-10 w-10 shrink-0 flex items-center justify-center rounded-md bg-secondary/50 text-foreground/70 group-hover:bg-primary/10 group-hover:text-primary transition-colors mr-3">
+                                            {(() => {
+                                                const cat = CATEGORIES.find(c => c.id === (entry.category || 'login'));
+                                                const Icon = cat ? cat.icon : CATEGORIES[0].icon;
+                                                return <Icon className="h-5 w-5" />;
+                                            })()}
                                         </div>
-                                        <h3 className="font-semibold text-base leading-none mb-1">{entry.title}</h3>
-                                        <p className="text-sm text-muted-foreground truncate">{entry.username || "—"}</p>
+
+                                        <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5">
+                                            <div className="flex items-center">
+                                                <h3 className="font-medium text-sm text-foreground truncate">{entry.title}</h3>
+                                                {entry.is_favorite && <Star className="h-3 w-3 text-yellow-400 fill-yellow-400 ml-1.5" />}
+                                            </div>
+                                            <div className="flex items-center text-xs text-muted-foreground">
+                                                <span className="truncate max-w-[120px]">{entry.username || "—"}</span>
+                                                {entry.url && <span className="mx-1.5 opacity-50">•</span>}
+                                                {entry.url && <span className="truncate max-w-[150px] opacity-80">{entry.url}</span>}
+                                            </div>
+                                            {entry.notes_decrypted && (
+                                                <div className="flex items-center text-xs text-muted-foreground/70 gap-1.5 mt-0.5">
+                                                    <FileText className="h-3 w-3 shrink-0 opacity-70" />
+                                                    <span className="truncate max-w-[300px]">{entry.notes_decrypted}</span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity pl-2">
+                                            {entry.username && (
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
+                                                    <User className="h-3.5 w-3.5" />
+                                                </Button>
+                                            )}
+                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
+                                                <Key className="h-3.5 w-3.5" />
+                                            </Button>
+                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
+                                                <Smartphone className="h-3.5 w-3.5" />
+                                            </Button>
+                                            {entry.url && (
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
+                                                    <Copy className="h-3.5 w-3.5" />
+                                                </Button>
+                                            )}
+                                        </div>
                                     </div>
                                 ))}
                                 {currentList.length === 0 && !loading && (
-                                    <div className="col-span-full flex flex-col items-center justify-center py-20 text-muted-foreground opacity-50">
+                                    <div className="flex-1 flex flex-col items-center justify-center py-20 text-muted-foreground opacity-50">
                                         <div className="h-16 w-16 bg-secondary rounded-full flex items-center justify-center mb-4">
                                             {view === "trash" ? <Trash2 className="h-8 w-8" /> : <ListIcon className="h-8 w-8" />}
                                         </div>

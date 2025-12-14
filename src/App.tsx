@@ -7,6 +7,7 @@ import { Loader2 } from "lucide-react";
 import { Toaster } from "sonner";
 
 import { useAutoLock } from "./hooks/useAutoLock";
+import { useAutoBackup } from "./hooks/useAutoBackup";
 
 function App() {
   const [initialized, setInitialized] = useState<boolean | null>(null);
@@ -14,6 +15,9 @@ function App() {
 
   // Enable auto-lock
   useAutoLock();
+
+  // Enable auto-backup (every 30 minutes + on login)
+  useAutoBackup();
 
   const checkInit = async () => {
     try {
