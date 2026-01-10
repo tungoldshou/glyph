@@ -1,9 +1,10 @@
 import { useEffect, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useAppStore, VaultEntry } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Plus, Search, Lock, Settings as SettingsIcon, LogOut, List as ListIcon, User, Key, FileText, Copy, Smartphone } from "lucide-react";
+import { Plus, Search, Lock, Settings as SettingsIcon, LogOut, List as ListIcon, User, Key, Copy, Smartphone, Star, Trash2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { translations } from "@/lib/i18n";
@@ -15,7 +16,6 @@ import EntryDetail from "../components/EntryDetail";
 import CreateEntry from "../components/CreateEntry";
 import Settings from "../components/Settings";
 import { CATEGORIES } from "@/components/CategorySelector";
-import { Star, Trash2 } from "lucide-react";
 
 type ViewState = "list" | "favorites" | "trash" | "create" | "detail" | "settings";
 
@@ -63,7 +63,6 @@ export default function Dashboard() {
 
     const t = translations[language];
 
-    // Fetch entries based on current view
     const fetchEntries = async () => {
         setLoading(true);
         try {
@@ -120,7 +119,7 @@ export default function Dashboard() {
 
     const copyToClipboard = async (text: string, label: string) => {
         try {
-            await navigator.clipboard.writeText(text);
+            await writeText(text);
             toast.success(`${label} copied`, { duration: 1500 });
         } catch (err) {
             console.error('Failed to copy', err);
@@ -177,47 +176,47 @@ export default function Dashboard() {
 
     return (
         <div className="flex h-screen bg-background overflow-hidden font-sans text-foreground text-sm">
-            {/* Sidebar (macOS Source List Style) */}
-            <div className="w-56 flex-shrink-0 bg-secondary/20 backdrop-blur-2xl border-r border-border/40 flex flex-col pt-3 select-none">
-                {/* Traffic lights spacing - Drag Region */}
-                <div data-tauri-drag-region className="h-6 mb-2" />
+            <div className="w-64 flex-shrink-0 bg-secondary/30 backdrop-blur-2xl border-r border-border/50 flex flex-col pt-3 select-none z-20">
+                <div data-tauri-drag-region className="h-6 mb-4" />
 
-                <div className="flex-1 px-2 space-y-4">
-                    <div className="space-y-0.5">
-                        <div className="px-2 text-[10px] font-semibold text-muted-foreground/50 tracking-wider mb-1.5 uppercase">{t.sidebar.library}</div>
+                <div className="flex-1 px-3 space-y-6 overflow-y-auto">
+                    <div className="space-y-1">
+                        <div className="px-3 text-[10px] font-bold text-muted-foreground/60 tracking-wider mb-2 uppercase">{t.sidebar.library}</div>
                         <Button
                             variant="ghost"
                             className={cn(
-                                "w-full justify-start h-7 rounded-[6px] px-2.5 font-medium transition-all duration-200 text-xs",
+                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
                                 view === "list" && !selectedCategory ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
                             )}
                             onClick={() => { setView("list"); setSelectedCategory(null); setSelectedId(null); }}
                         >
-                            <Lock className="mr-2 h-3.5 w-3.5" /> {t.sidebar.all_items}
+                            <Lock className="mr-2.5 h-4 w-4" /> {t.sidebar.all_items}
                         </Button>
                         <Button
                             variant="ghost"
                             className={cn(
-                                "w-full justify-start h-7 rounded-[6px] px-2.5 font-medium transition-all duration-200 text-xs",
+                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
                                 view === "favorites" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
                             )}
                             onClick={() => { setView("favorites"); setSelectedCategory(null); setSelectedId(null); }}
                         >
-                            <Star className="mr-2 h-3.5 w-3.5" /> {t.sidebar.favorites}
+                            <Star className="mr-2.5 h-4 w-4" /> {t.sidebar.favorites}
                         </Button>
                         <Button
                             variant="ghost"
                             className={cn(
-                                "w-full justify-start h-7 rounded-[6px] px-2.5 font-medium transition-all duration-200 text-xs",
+                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
                                 view === "trash" ? "bg-destructive/10 text-destructive" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
                             )}
                             onClick={() => { setView("trash"); setSelectedId(null); }}
                         >
-                            <Trash2 className="mr-2 h-3.5 w-3.5" /> {t.sidebar.trash}
+                            <Trash2 className="mr-2.5 h-4 w-4" /> {t.sidebar.trash}
                         </Button>
+                    </div>
 
-                        <div className="mt-4 mb-1.5 px-2 text-[10px] font-semibold text-muted-foreground/50 tracking-wider uppercase">{t.sidebar.categories}</div>
-                        <div className="space-y-[1px]">
+                    <div className="space-y-1">
+                        <div className="px-3 text-[10px] font-bold text-muted-foreground/60 tracking-wider mb-2 uppercase">{t.sidebar.categories}</div>
+                        <div className="space-y-0.5">
                             {CATEGORIES.map(cat => {
                                 const Icon = cat.icon;
                                 // @ts-ignore
@@ -227,49 +226,43 @@ export default function Dashboard() {
                                         key={cat.id}
                                         variant="ghost"
                                         className={cn(
-                                            "w-full justify-start h-6 rounded-[5px] px-2.5 text-[11px]",
+                                            "w-full justify-start h-8 rounded-lg px-3 text-sm",
                                             (selectedCategory === cat.id && view === "list") ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
                                         )}
                                         onClick={() => { setSelectedCategory(cat.id); setView("list"); setSelectedId(null); }}
                                     >
-                                        <Icon className="mr-2 h-3 w-3" />
+                                        <Icon className="mr-2.5 h-4 w-4 opacity-70" />
                                         {label}
                                     </Button>
                                 )
                             })}
                         </div>
-
-                        <div className="pt-4">
-                            <Button
-                                variant="ghost"
-                                className={cn(
-                                    "w-full justify-start h-7 rounded-[6px] px-2.5 font-medium transition-all duration-200 text-xs",
-                                    view === "settings" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                                )}
-                                onClick={() => { setView("settings"); setSelectedId(null); }}
-                            >
-                                <SettingsIcon className="mr-2 h-3.5 w-3.5" /> {t.sidebar.settings}
-                            </Button>
-                        </div>
                     </div>
                 </div>
 
-                <div className="p-2 border-t border-border/40">
-                    <Button variant="ghost" className="w-full justify-start h-7 px-2.5 text-xs text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all rounded-[6px]" onClick={handleLogout}>
-                        <LogOut className="mr-2 h-3.5 w-3.5" /> {t.sidebar.lock_vault}
+                <div className="p-3 border-t border-border/40 space-y-1 bg-secondary/10">
+                    <Button
+                        variant="ghost"
+                        className={cn(
+                            "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
+                            view === "settings" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
+                        )}
+                        onClick={() => { setView("settings"); setSelectedId(null); }}
+                    >
+                        <SettingsIcon className="mr-2.5 h-4 w-4" /> {t.sidebar.settings}
+                    </Button>
+                    <Button variant="ghost" className="w-full justify-start h-8 px-3 text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all rounded-lg" onClick={handleLogout}>
+                        <LogOut className="mr-2.5 h-4 w-4" /> {t.sidebar.lock_vault}
                     </Button>
                 </div>
             </div>
 
-            {/* Main Content Area */}
-            <div className="flex-1 flex flex-col bg-background/50 relative">
-                {/* Header / Toolbar */}
-                <header className="h-12 border-b border-border/40 flex items-center justify-between px-4 bg-background/80 backdrop-blur-md sticky top-0 z-20 relative">
-                    {/* Drag Layer */}
+            <div className="flex-1 flex flex-col bg-background/50 relative overflow-hidden">
+                <header className="h-16 border-b border-border/40 flex items-center justify-between px-6 bg-background/80 backdrop-blur-xl sticky top-0 z-20">
                     <div data-tauri-drag-region className="absolute inset-0 z-0" />
 
                     <div className="flex items-center space-x-3 relative z-10 pointer-events-none">
-                        <h1 className="text-base font-semibold tracking-tight text-foreground/90 pointer-events-auto">
+                        <h1 className="text-xl font-bold tracking-tight text-foreground/90 pointer-events-auto">
                             {view === "list" && !selectedCategory && t.dashboard.header_all}
                             {view === "list" && selectedCategory && (() => {
                                 const cat = CATEGORIES.find(c => c.id === selectedCategory);
@@ -284,106 +277,102 @@ export default function Dashboard() {
                         </h1>
                     </div>
 
-                    <div className="flex items-center space-x-2 relative z-10">
+                    <div className="flex items-center space-x-3 relative z-10">
                         {(view === "list" || view === "favorites" || view === "trash") && (
-                            <div className="relative group">
-                                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/70 group-focus-within:text-primary transition-colors" />
+                             <div className="relative group">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/70 group-focus-within:text-primary transition-colors" />
                                 <Input
                                     ref={searchInputRef}
                                     placeholder={t.dashboard.search_placeholder}
-                                    className="w-48 pl-8 h-8 bg-secondary/30 border-transparent focus:bg-background rounded-md text-xs transition-all shadow-sm focus-visible:ring-1 focus-visible:ring-primary/20"
+                                    className="w-64 pl-9 h-9 bg-secondary/40 border-transparent focus:bg-background rounded-lg text-sm transition-colors-smooth shadow-sm focus-visible:ring-2 focus-visible:ring-primary/20 hover:bg-secondary/60"
                                     value={searchQuery}
                                     onChange={e => setSearchQuery(e.target.value)}
                                 />
                             </div>
                         )}
-                        <Button
-                            size="sm"
-                            className="h-8 px-3 rounded-md shadow-sm bg-primary text-primary-foreground hover:bg-primary/90 hover:shadow-md transition-all active:scale-95 text-xs"
-                            onClick={() => setView("create")}
-                            disabled={view === "create" || view === "trash"}
-                        >
-                            <Plus className="mr-1 h-3.5 w-3.5" /> {t.dashboard.button_new}
-                        </Button>
+                         <Button
+                             size="sm"
+                             className="h-9 px-4 rounded-lg shadow-sm bg-primary text-primary-foreground hover:bg-primary/90 hover:shadow-md transition-colors-smooth text-sm font-medium"
+                             onClick={() => setView("create")}
+                             disabled={view === "create" || view === "trash"}
+                         >
+                             <Plus className="mr-1.5 h-4 w-4" /> {t.dashboard.button_new}
+                         </Button>
                     </div>
                 </header>
 
-                {/* Content View */}
-                <div className="flex-1 overflow-auto p-4 scroll-smooth">
+                <div className="flex-1 overflow-auto p-6 scroll-smooth">
                     <AnimatePresence mode="wait">
                         {(view === "list" || view === "favorites" || view === "trash") && (
                             <motion.div
                                 key="list"
-                                initial={{ opacity: 0, scale: 0.98 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.98 }}
+                                initial={{ opacity: 0, y: 10 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: -10 }}
                                 transition={{ duration: 0.2 }}
-                                className="flex flex-col space-y-1"
+                                className="grid gap-2"
                             >
-                                {currentList.map((entry) => (
-                                    <div
+                                {currentList.map((entry, index) => (
+                                     <motion.div
                                         key={entry.id}
+                                        initial={{ opacity: 0, y: 10 }}
+                                        animate={{ opacity: 1, y: 0 }}
+                                        transition={{ delay: index * 0.03 }}
                                         className={cn(
-                                            "group flex items-center bg-card hover:bg-accent/50 border border-transparent hover:border-border/40 rounded-lg p-2 transition-all duration-200 cursor-pointer active:scale-[0.99]",
-                                            entry.is_favorite && "bg-yellow-50/5 hover:bg-yellow-50/10"
+                                            "group flex items-center bg-card hover:bg-accent/40 border border-border hover:border-primary/30 rounded-xl p-3 transition-colors-smooth cursor-pointer shadow-sm hover:shadow-md",
+                                            entry.is_favorite && "bg-yellow-500/5 hover:bg-yellow-500/10 border-yellow-500/20"
                                         )}
                                         onClick={() => {
                                             setSelectedId(entry.id);
                                             setView("detail");
                                         }}
                                     >
-                                        <div className="h-10 w-10 shrink-0 flex items-center justify-center rounded-md bg-secondary/50 text-foreground/70 group-hover:bg-primary/10 group-hover:text-primary transition-colors mr-3">
+                                        <div className="h-12 w-12 shrink-0 flex items-center justify-center rounded-xl bg-gradient-to-br from-secondary to-secondary/50 text-foreground/70 group-hover:from-primary/20 group-hover:to-primary/5 group-hover:text-primary transition-all mr-4 shadow-inner ring-1 ring-inset ring-white/10">
                                             {(() => {
                                                 const cat = CATEGORIES.find(c => c.id === (entry.category || 'login'));
                                                 const Icon = cat ? cat.icon : CATEGORIES[0].icon;
-                                                return <Icon className="h-5 w-5" />;
+                                                return <Icon className="h-6 w-6" />;
                                             })()}
                                         </div>
 
-                                        <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5">
+                                        <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
                                             <div className="flex items-center">
-                                                <h3 className="font-medium text-sm text-foreground truncate">{entry.title}</h3>
-                                                {entry.is_favorite && <Star className="h-3 w-3 text-yellow-400 fill-yellow-400 ml-1.5" />}
+                                                <h3 className="font-semibold text-base text-foreground truncate">{entry.title}</h3>
+                                                {entry.is_favorite && <Star className="h-3.5 w-3.5 text-yellow-500 fill-yellow-500 ml-2" />}
                                             </div>
-                                            <div className="flex items-center text-xs text-muted-foreground">
-                                                <span className="truncate max-w-[120px]">{entry.username || "—"}</span>
-                                                {entry.url && <span className="mx-1.5 opacity-50">•</span>}
-                                                {entry.url && <span className="truncate max-w-[150px] opacity-80">{entry.url}</span>}
+                                            <div className="flex items-center text-sm text-muted-foreground">
+                                                <span className="truncate max-w-[150px] font-medium opacity-80">{entry.username || "—"}</span>
+                                                {entry.url && <span className="mx-2 opacity-30">•</span>}
+                                                {entry.url && <span className="truncate max-w-[200px] opacity-60 hover:opacity-100 transition-opacity">{entry.url}</span>}
                                             </div>
-                                            {entry.notes_decrypted && (
-                                                <div className="flex items-center text-xs text-muted-foreground/70 gap-1.5 mt-0.5">
-                                                    <FileText className="h-3 w-3 shrink-0 opacity-70" />
-                                                    <span className="truncate max-w-[300px]">{entry.notes_decrypted}</span>
-                                                </div>
-                                            )}
                                         </div>
 
-                                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity pl-2">
+                                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity pl-4">
                                             {entry.username && (
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
-                                                    <User className="h-3.5 w-3.5" />
+                                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
+                                                    <User className="h-4 w-4" />
                                                 </Button>
                                             )}
-                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
-                                                <Key className="h-3.5 w-3.5" />
+                                            <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
+                                                <Key className="h-4 w-4" />
                                             </Button>
-                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
-                                                <Smartphone className="h-3.5 w-3.5" />
+                                            <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
+                                                <Smartphone className="h-4 w-4" />
                                             </Button>
                                             {entry.url && (
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-background/80" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
-                                                    <Copy className="h-3.5 w-3.5" />
+                                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
+                                                    <Copy className="h-4 w-4" />
                                                 </Button>
                                             )}
                                         </div>
-                                    </div>
+                                    </motion.div>
                                 ))}
                                 {currentList.length === 0 && !loading && (
-                                    <div className="flex-1 flex flex-col items-center justify-center py-20 text-muted-foreground opacity-50">
-                                        <div className="h-16 w-16 bg-secondary rounded-full flex items-center justify-center mb-4">
-                                            {view === "trash" ? <Trash2 className="h-8 w-8" /> : <ListIcon className="h-8 w-8" />}
+                                    <div className="flex-1 flex flex-col items-center justify-center py-32 text-muted-foreground/40">
+                                        <div className="h-20 w-20 bg-secondary/50 rounded-2xl flex items-center justify-center mb-6">
+                                            {view === "trash" ? <Trash2 className="h-10 w-10" /> : <ListIcon className="h-10 w-10" />}
                                         </div>
-                                        <p>{view === "trash" ? t.dashboard.empty_trash : t.dashboard.no_items}</p>
+                                        <p className="text-lg font-medium">{view === "trash" ? t.dashboard.empty_trash : t.dashboard.no_items}</p>
                                     </div>
                                 )}
                             </motion.div>
@@ -396,7 +385,7 @@ export default function Dashboard() {
                                 animate={{ opacity: 1, x: 0 }}
                                 exit={{ opacity: 0, x: -20 }}
                                 transition={{ duration: 0.2 }}
-                                className="max-w-xl mx-auto"
+                                className="max-w-3xl mx-auto"
                             >
                                 <CreateEntry onBack={() => setView("list")} onSuccess={() => setView("list")} />
                             </motion.div>
@@ -409,7 +398,7 @@ export default function Dashboard() {
                                 animate={{ opacity: 1, x: 0 }}
                                 exit={{ opacity: 0, x: -20 }}
                                 transition={{ duration: 0.2 }}
-                                className="max-w-2xl mx-auto"
+                                className="max-w-3xl mx-auto h-full"
                             >
                                 <EntryDetail
                                     id={selectedId}

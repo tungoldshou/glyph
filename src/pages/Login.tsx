@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Lock, ArrowRight, ShieldCheck } from "lucide-react";
+import { Lock, ArrowRight, ShieldCheck, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { translations } from "@/lib/i18n";
 
@@ -28,7 +28,7 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
         setError("");
 
         try {
-            await new Promise(r => setTimeout(r, 400));
+            await new Promise(r => setTimeout(r, 600));
 
             if (isSetup) {
                 await invoke("register_user", { password });
@@ -50,46 +50,52 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
     };
 
     return (
-        <div data-tauri-drag-region className="relative flex min-h-screen w-full flex-col items-center overflow-auto bg-background selection:bg-primary/20">
-            {/* Background Ambient Glow */}
-            <div className="fixed inset-0 bg-gradient-to-tr from-blue-500/10 via-transparent to-purple-500/10 pointer-events-none" />
+        <div data-tauri-drag-region className="relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden bg-background">
+            <div className="fixed inset-0 pointer-events-none">
+                <div className="absolute top-[-20%] left-[-10%] w-[70%] h-[70%] bg-primary/10 rounded-full blur-[120px] animate-pulse duration-[8000ms]" />
+                <div className="absolute bottom-[-20%] right-[-10%] w-[60%] h-[60%] bg-primary/5 rounded-full blur-[100px] animate-pulse duration-[10000ms]" />
+            </div>
 
-            {/* Drag Region Layer */}
             <div data-tauri-drag-region className="fixed inset-0 z-0" />
 
-            {/* Main Content Area */}
-            <main className="flex-1 flex flex-col items-center justify-center w-full p-4 z-10 pointer-events-none">
-                <div className="pointer-events-auto w-full max-w-sm flex flex-col items-center">
-                    <AnimatePresence mode="wait">
-                        <motion.div
-                            key={isSetup ? "setup" : "login"}
-                            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 1.05 }}
-                            transition={{ duration: 0.4, type: "spring", stiffness: 100, damping: 20 }}
-                            className="flex flex-col items-center space-y-8 max-w-sm w-full"
-                        >
-                            {/* Avatar / Icon */}
-                            <div className="relative flex h-24 w-24 items-center justify-center rounded-full bg-secondary/50 backdrop-blur-sm shadow-xl ring-1 ring-border/50">
-                                {isSetup ? (
-                                    <ShieldCheck className="h-10 w-10 text-primary" />
-                                ) : (
-                                    <Lock className="h-10 w-10 text-primary" />
-                                )}
-                            </div>
 
-                            {/* Text Info */}
-                            <div className="text-center space-y-2">
-                                <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+            <main className="relative z-10 w-full flex flex-col items-center">
+                <AnimatePresence mode="wait">
+                    <motion.div
+                        key={isSetup ? "setup" : "login"}
+                        initial={{ opacity: 0, scale: 0.9, y: 20 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 1.05 }}
+                        transition={{ duration: 0.5, type: "spring", stiffness: 100, damping: 15 }}
+                        className="flex flex-col items-center space-y-8 w-full max-w-sm"
+                    >
+                        <div className="glass-card w-full rounded-2xl p-8 flex flex-col items-center space-y-8 shadow-2xl ring-1 ring-white/20 dark:ring-white/5 relative overflow-hidden">
+                            <div className="absolute inset-0 bg-gradient-to-b from-white/10 to-transparent pointer-events-none" />
+
+                            <motion.div
+                                initial={{ y: -20, opacity: 0 }}
+                                animate={{ y: 0, opacity: 1 }}
+                                transition={{ delay: 0.2 }}
+                                className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/10 to-primary/5 shadow-lg ring-1 ring-black/5 dark:ring-white/10"
+                            >
+                                {isSetup ? (
+                                    <ShieldCheck className="h-9 w-9 text-primary" />
+                                ) : (
+                                    <Lock className="h-9 w-9 text-primary" />
+                                )}
+                                <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-primary/20" />
+                            </motion.div>
+
+                            <div className="text-center space-y-2 z-10">
+                                <h1 className="text-2xl font-bold tracking-tight text-foreground/90">
                                     {isSetup ? t.login.title_setup : t.login.title_login}
                                 </h1>
-                                <p className="text-sm text-muted-foreground/80 px-4">
+                                <p className="text-sm text-muted-foreground">
                                     {isSetup ? t.login.subtitle_setup : t.login.subtitle_login}
                                 </p>
                             </div>
 
-                            {/* Input Field */}
-                            <form onSubmit={handleSubmit} className="relative w-full max-w-[280px] group">
+                            <form onSubmit={handleSubmit} className="w-full relative group z-10">
                                 <div className="relative flex items-center">
                                     <Input
                                         type="password"
@@ -97,12 +103,12 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                                         value={password}
                                         onChange={(e) => setPassword(e.target.value)}
                                         disabled={loading}
-                                        className="px-12 h-11 rounded-full border-2 border-transparent bg-secondary/60 hover:bg-secondary/80 focus:bg-background shadow-sm ring-1 ring-border/20 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-transparent text-center placeholder:text-muted-foreground/50"
+                                        className="pl-4 pr-12 h-12 rounded-xl border-border bg-background hover:bg-secondary/50 focus:bg-background shadow-sm text-center placeholder:text-muted-foreground/40 text-lg tracking-widest transition-colors-smooth"
                                         autoFocus
                                     />
                                     <div className="absolute right-1.5 top-1.5 bottom-1.5 flex items-center">
                                         {loading ? (
-                                            <div className="h-8 w-8 flex items-center justify-center bg-background/50 rounded-full">
+                                            <div className="h-9 w-9 flex items-center justify-center bg-background/50 rounded-lg">
                                                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                                             </div>
                                         ) : (
@@ -110,7 +116,7 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                                                 size="icon"
                                                 type="submit"
                                                 variant="ghost"
-                                                className="h-8 w-8 rounded-full hover:bg-primary hover:text-primary-foreground transition-colors disabled:opacity-0"
+                                                className="h-9 w-9 rounded-lg hover:bg-primary hover:text-primary-foreground transition-colors-smooth disabled:opacity-0 disabled:pointer-events-none"
                                                 disabled={!password}
                                             >
                                                 <ArrowRight className="h-4 w-4" />
@@ -120,27 +126,39 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                                 </div>
 
                                 {error && (
-                                    <motion.p
-                                        initial={{ opacity: 0, height: 0 }}
-                                        animate={{ opacity: 1, height: "auto" }}
-                                        className="mt-3 text-center text-sm text-destructive font-medium bg-destructive/10 py-1 px-3 rounded-full"
+                                    <motion.div
+                                        initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                                        animate={{ opacity: 1, height: "auto", marginTop: 12 }}
+                                        className="overflow-hidden"
                                     >
-                                        {error}
-                                    </motion.p>
+                                        <div className="bg-destructive/10 text-destructive text-sm px-4 py-2.5 rounded-lg text-center font-medium border border-destructive/20 shadow-sm">
+                                            {error}
+                                        </div>
+                                    </motion.div>
                                 )}
                             </form>
-                        </motion.div>
-                    </AnimatePresence>
-                </div>
+                        </div>
+                        
+                        {isSetup && (
+                            <motion.div
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                transition={{ delay: 0.5 }}
+                                className="flex items-center gap-2 text-xs text-muted-foreground/60 bg-primary/10 px-3 py-1.5 rounded-full border border-primary/20"
+                            >
+                                <Sparkles className="h-3 w-3 text-primary" />
+                                <span>Offline & Secure Vault</span>
+                            </motion.div>
+                        )}
+                    </motion.div>
+                </AnimatePresence>
             </main>
 
-            {/* Footer */}
-            <footer className="py-6 text-center z-10">
-                <p className="text-xs text-muted-foreground/40 font-medium">
+            <footer className="absolute bottom-6 w-full text-center z-10">
+                <p className="text-[10px] text-muted-foreground/30 font-medium tracking-widest uppercase">
                     {t.login.footer}
                 </p>
             </footer>
         </div>
     );
 }
-

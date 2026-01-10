@@ -1,12 +1,12 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
+mod backup;
+mod commands;
 mod database;
 mod encryption;
-mod commands;
-mod state;
-mod backup;
 #[cfg(test)]
 mod encryption_tests;
+mod state;
 use database::DbState;
 use state::AppState;
 use tauri::Manager;
@@ -17,7 +17,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .manage(AppState { key: std::sync::Mutex::new(None) })
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(AppState {
+            key: std::sync::Mutex::new(None),
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -30,6 +33,7 @@ pub fn run() {
             commands::is_initialized,
             commands::register_user,
             commands::login,
+            commands::logout,
             commands::create_entry,
             commands::get_entries,
             commands::update_entry,

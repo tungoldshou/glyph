@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/store';
 
 export function useAutoLock() {
@@ -7,8 +8,13 @@ export function useAutoLock() {
     const autoLockDuration = useAppStore((state) => state.autoLockDuration);
     const timerRef = useRef<NodeJS.Timeout | null>(null);
 
-    const logout = useCallback(() => {
+    const logout = useCallback(async () => {
         if (isAuthenticated) {
+            try {
+                await invoke('logout');
+            } catch (e) {
+                console.error('Failed to clear backend key:', e);
+            }
             setAuthenticated(false);
         }
     }, [isAuthenticated, setAuthenticated]);
@@ -25,10 +31,8 @@ export function useAutoLock() {
     useEffect(() => {
         if (!isAuthenticated) return;
 
-        // Initial set
         resetTimer();
 
-        // Listeners for activity
         const events = ['mousemove', 'mousedown', 'keypress', 'scroll', 'touchstart'];
 
         const handleActivity = () => {
@@ -47,7 +51,7 @@ export function useAutoLock() {
                 window.removeEventListener(event, handleActivity);
             });
         };
-    }, [isAuthenticated, resetTimer, autoLockDuration]); // Re-run if duration changes
+    }, [isAuthenticated, resetTimer, autoLockDuration]);
 
     return null;
 }

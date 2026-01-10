@@ -38,3 +38,5 @@ base64 = "0.22.1"
 core-foundation = "0.10.1"
 security-framework-sys = "2.15.0"
 core-foundation-sys = "0.8.7"
+tauri-plugin-clipboard-manager = "2.3.2"
+zeroize = { version = "1.8", features = ["derive"] }

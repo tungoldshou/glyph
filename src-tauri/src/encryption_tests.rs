@@ -20,11 +20,11 @@ fn test_verify_password() {
 fn test_derive_key_stable() {
     let password = "password123";
     let salt = "fixed_salt_uuid";
-    let key1 = encryption::derive_key(password, salt);
-    let key2 = encryption::derive_key(password, salt);
+    let key1 = encryption::derive_key(password, salt).unwrap();
+    let key2 = encryption::derive_key(password, salt).unwrap();
     assert_eq!(key1, key2);
 
-    let key3 = encryption::derive_key("different_password", salt);
+    let key3 = encryption::derive_key("different_password", salt).unwrap();
     assert_ne!(key1, key3);
 }
 
@@ -32,7 +32,7 @@ fn test_derive_key_stable() {
 fn test_encrypt_decrypt() {
     let password = "user_password";
     let salt = "random_salt";
-    let key = encryption::derive_key(password, salt);
+    let key = encryption::derive_key(password, salt).unwrap();
 
     let plaintext = "This is a secret message!";
     let encrypted = encryption::encrypt(plaintext, &key).expect("encryption failed");
@@ -47,13 +47,11 @@ fn test_encrypt_decrypt() {
 fn test_decrypt_invalid_key() {
     let password = "user_password";
     let salt = "some_random_salt_string_sufficiently_long";
-    let key = encryption::derive_key(password, salt);
+    let key = encryption::derive_key(password, salt).unwrap();
     
     let encrypted = encryption::encrypt("data", &key).unwrap();
     
-    let wrong_key = encryption::derive_key("wrong_password", salt);
-    // Decryption might fail or produce garbage (Poly1305 check should fail authentication tag if using AEAD correcty)
-    // chacha20poly1305 is AEAD, so it returns error if tag mismatches.
+    let wrong_key = encryption::derive_key("wrong_password", salt).unwrap();
     let result = encryption::decrypt(&encrypted, &wrong_key);
     assert!(result.is_err());
 }

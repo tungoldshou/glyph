@@ -13,10 +13,7 @@ function App() {
   const [initialized, setInitialized] = useState<boolean | null>(null);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
 
-  // Enable auto-lock
   useAutoLock();
-
-  // Enable auto-backup (every 30 minutes + on login)
   useAutoBackup();
 
   const checkInit = async () => {
@@ -32,47 +29,39 @@ function App() {
     checkInit();
   }, []);
 
-  if (initialized === null) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-background text-foreground">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    );
-  }
-
-  if (!initialized) {
-    return (
-      <Login
-        isSetup={true}
-        onSuccess={() => setInitialized(true)}
-      />
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <Login
-        isSetup={false}
-        onSuccess={() => { }} // Store handles auth state
-      />
-    );
-  }
+   if (initialized === null) {
+     return (
+       <div className="flex h-screen items-center justify-center bg-background text-foreground relative overflow-hidden">
+         <div className="absolute inset-0 bg-gradient-to-tr from-primary/10 via-transparent to-primary/5 animate-pulse pointer-events-none" />
+         <Loader2 className="h-10 w-10 animate-spin text-primary relative z-10" />
+       </div>
+     );
+   }
 
   return (
     <>
-      <Toaster
-        position="top-center"
-        theme="system"
-        toastOptions={{
-          className: "!w-fit !min-w-0 !justify-center !px-6 !py-2 !rounded-full font-medium backdrop-blur-xl bg-background/80 border border-border/50 shadow-lg mx-auto",
-          style: {
-            width: 'auto',
-            marginLeft: 'auto',
-            marginRight: 'auto'
-          }
-        }}
-      />
-      <Dashboard />
+       <Toaster
+         position="top-center"
+         theme="system"
+         toastOptions={{
+           className: "!bg-background/90 !backdrop-blur-xl !border-border !text-foreground !rounded-xl !shadow-lg !px-4 !py-3",
+           duration: 2000,
+         }}
+       />
+      
+      {!initialized ? (
+        <Login
+          isSetup={true}
+          onSuccess={() => setInitialized(true)}
+        />
+      ) : !isAuthenticated ? (
+        <Login
+          isSetup={false}
+          onSuccess={() => { }}
+        />
+      ) : (
+        <Dashboard />
+      )}
     </>
   );
 }

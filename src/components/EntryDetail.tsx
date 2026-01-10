@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, Copy, Eye, EyeOff, Trash2, Loader2, Edit3, Save, X, Wand2, Star, RotateCcw } from "lucide-react";
+import { ArrowLeft, Copy, Eye, EyeOff, Trash2, Loader2, Edit3, Save, X, Wand2, Star, RotateCcw, ExternalLink } from "lucide-react";
 import { motion } from "framer-motion";
 import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
@@ -40,7 +41,6 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     const [showPassword, setShowPassword] = useState(false);
     const [deleteConfirm, setDeleteConfirm] = useState(false);
 
-    // Edit Mode State
     const [isEditing, setIsEditing] = useState(false);
     const [editForm, setEditForm] = useState({
         title: "",
@@ -55,14 +55,14 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     const [saving, setSaving] = useState(false);
     const [showGenerator, setShowGenerator] = useState(false);
 
-    // TOTP State
     const [totpCode, setTotpCode] = useState("");
     const [totpProgress, setTotpProgress] = useState(0);
 
     const language = useAppStore((state) => state.language);
+    const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
     const t = translations[language];
 
-    const fetchDetail = async () => {
+    const fetchDetail = useCallback(async () => {
         try {
             const res = await invoke<DetailData>("get_entry", { id });
             setData(res);
@@ -73,7 +73,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 url: res.url || "",
                 notes: res.notes_decrypted || "",
                 totpSecret: res.totp_secret_decrypted || "",
-                category: (res as any).category || "login",
+                category: res.category || "login",
                 isFavorite: res.is_favorite
             });
         } catch (e) {
@@ -81,11 +81,11 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         } finally {
             setLoading(false);
         }
-    };
+    }, [id]);
 
     useEffect(() => {
         fetchDetail();
-    }, [id]);
+    }, [fetchDetail]);
 
     useEffect(() => {
         if (!data?.totp_secret_decrypted) return;
@@ -117,29 +117,33 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         return () => clearInterval(interval);
     }, [data?.totp_secret_decrypted]);
 
-    const copyToClipboard = (text: string) => {
-        navigator.clipboard.writeText(text);
-        toast.success(t.detail.toast_copied, {
-            duration: 2000,
-            icon: <Copy className="h-4 w-4" />,
-        });
-
-        // Auto-clear clipboard
-        setTimeout(() => {
-            navigator.clipboard.writeText("");
-            toast.info(t.detail.toast_clipboard_cleared, {
-                duration: 3000,
-                icon: <Trash2 className="h-4 w-4" />,
+    const copyToClipboard = async (text: string) => {
+        try {
+            await writeText(text);
+            toast.success(t.detail.toast_copied, {
+                duration: 2000,
+                icon: <Copy className="h-4 w-4" />,
             });
-        }, 30000);
+
+            setTimeout(async () => {
+                try {
+                    await writeText("");
+                    toast.info(t.detail.toast_clipboard_cleared, {
+                        duration: 3000,
+                        icon: <Trash2 className="h-4 w-4" />,
+                    });
+                } catch {
+                }
+            }, clipboardClearDuration);
+        } catch (err) {
+            console.error('Failed to copy to clipboard', err);
+            toast.error('Failed to copy');
+        }
     };
 
     const handleDelete = async () => {
         try {
             if (data?.deleted_at) {
-                // Determine if this is restore or permanent delete
-                // But this function is usually for delete button.
-                // If in trash, button should be "Permanent Delete".
                 await invoke("permanent_delete_entry", { id });
             } else {
                 await invoke("delete_entry", { id });
@@ -154,8 +158,6 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         try {
             await invoke("restore_entry", { id });
             fetchDetail();
-            // Notify parent to refresh list? onDelete is kinda "close detail and refresh".
-            // Since we restore, it moves from trash to active. If we are in trash view, it should disappear from list.
             onDelete();
         } catch (e) {
             setError(String(e));
@@ -177,7 +179,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 isFavorite: editForm.isFavorite
             });
             setIsEditing(false);
-            fetchDetail(); // Refresh data
+            fetchDetail();
         } catch (e) {
             setError(String(e));
         } finally {
@@ -188,91 +190,88 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     const toggleFavorite = async () => {
         if (!data) return;
         const newVal = !data.is_favorite;
-        // Optimistic update
         setData({ ...data, is_favorite: newVal });
         setEditForm({ ...editForm, isFavorite: newVal });
         try {
             await invoke("toggle_favorite", { id, is_favorite: newVal });
         } catch (e) {
             console.error(e);
-            // Revert
             setData({ ...data, is_favorite: !newVal });
         }
     }
 
-    if (loading) return <div className="flex justify-center p-8"><Loader2 className="animate-spin" /></div>;
-    if (error) return <div className="text-destructive p-4">Error: {error}</div>;
+    if (loading) return <div className="flex justify-center items-center h-full"><Loader2 className="animate-spin text-primary" /></div>;
+    if (error) return <div className="text-destructive p-8 text-center bg-destructive/10 rounded-xl m-4">Error: {error}</div>;
     if (!data) return null;
 
     const isTrash = !!data.deleted_at;
 
     return (
-        <div className="h-full flex flex-col bg-background/50 relative">
+        <motion.div 
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="h-full flex flex-col relative"
+        >
             {isTrash && (
-                <div className="bg-destructive/10 text-destructive text-xs py-1 text-center font-medium border-b border-destructive/20">
+                <div className="bg-destructive/10 text-destructive text-sm py-2 text-center font-medium border-b border-destructive/20 animate-fade-in">
                     {t.detail.trash_warning}
                 </div>
             )}
-            {/* Header */}
-            <div className="flex items-center justify-between mb-4 pt-2 px-2">
+            
+            <div className="flex items-center justify-between mb-6 pt-2 px-2">
                 <div className="flex items-center gap-3">
-                    <Button variant="ghost" size="sm" onClick={onBack} className="gap-1 text-muted-foreground hover:text-foreground pl-0 pr-2">
+                    <Button variant="ghost" size="sm" onClick={onBack} className="gap-1.5 text-muted-foreground hover:text-foreground pl-1 pr-3 rounded-full hover:bg-secondary/80">
                         <ArrowLeft className="h-4 w-4" />
-                        <span>{t.common?.back || "Back"}</span>
+                        <span className="font-medium">{t.common?.back || "Back"}</span>
                     </Button>
 
                     {!isEditing && (
-                        <div className="flex items-center gap-2">
-                            <div className="h-8 w-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+                        <div className="flex items-center gap-3 ml-2">
+                            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center text-primary shadow-sm ring-1 ring-inset ring-black/5 dark:ring-white/10">
                                 {(() => {
                                     const cat = CATEGORIES.find(c => c.id === (data.category || 'login'));
                                     const Icon = cat ? cat.icon : CATEGORIES[0].icon;
-                                    return <Icon className="h-4 w-4" />;
+                                    return <Icon className="h-5 w-5" />;
                                 })()}
                             </div>
-                            <div className="flex items-center gap-2">
-                                <h2 className="text-lg font-bold tracking-tight">{data.title}</h2>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className={cn("h-6 w-6 text-muted-foreground hover:text-yellow-400", data.is_favorite && "text-yellow-400 fill-yellow-400")}
-                                    onClick={toggleFavorite}
-                                >
-                                    <Star className={cn("h-4 w-4", data.is_favorite && "fill-yellow-400")} />
-                                </Button>
+                            <div className="flex flex-col">
+                                <div className="flex items-center gap-2">
+                                    <h2 className="text-xl font-bold tracking-tight text-foreground">{data.title}</h2>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className={cn("h-6 w-6 text-muted-foreground/50 hover:text-yellow-400 hover:bg-transparent transition-colors", data.is_favorite && "text-yellow-400 fill-yellow-400")}
+                                        onClick={toggleFavorite}
+                                    >
+                                        <Star className={cn("h-4 w-4", data.is_favorite && "fill-yellow-400")} />
+                                    </Button>
+                                </div>
+                                <span className="text-xs text-muted-foreground font-medium capitalize">{data.category || 'Login'}</span>
                             </div>
                         </div>
                     )}
 
                     {isEditing && (
-                        <div className="flex gap-2">
+                        <div className="flex gap-2 ml-2">
                             <Input
                                 value={editForm.title}
                                 onChange={e => setEditForm({ ...editForm, title: e.target.value })}
-                                className="text-lg font-bold h-9 bg-transparent border-transparent focus:bg-secondary/50 focus:border-input px-2 w-48 transition-all"
+                                className="text-lg font-bold h-10 bg-secondary/50 border-transparent focus:bg-background focus:border-primary/30 px-3 w-64 transition-all rounded-lg shadow-sm"
                                 placeholder="Title"
                                 autoFocus
                             />
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                className={cn("h-9 w-9 text-muted-foreground hover:text-yellow-400", editForm.isFavorite && "text-yellow-400 fill-yellow-400")}
-                                onClick={() => setEditForm({ ...editForm, isFavorite: !editForm.isFavorite })}
-                            >
-                                <Star className={cn("h-4 w-4", editForm.isFavorite && "fill-yellow-400")} />
-                            </Button>
                         </div>
                     )}
                 </div>
 
-                <div className="flex items-center space-x-1">
+                <div className="flex items-center gap-2">
                     {isEditing ? (
                         <>
-                            <Button size="sm" onClick={handleSave} disabled={saving}>
+                            <Button size="sm" onClick={handleSave} disabled={saving} className="rounded-lg shadow-sm">
                                 {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
                                 {t.create.button_save}
                             </Button>
-                            <Button variant="ghost" size="sm" onClick={() => setIsEditing(false)}>
+                            <Button variant="ghost" size="sm" onClick={() => setIsEditing(false)} className="rounded-lg hover:bg-secondary/80">
                                 <X className="h-4 w-4 mr-2" />
                                 {t.detail.button_cancel}
                             </Button>
@@ -280,30 +279,31 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     ) : (
                         <>
                             {!deleteConfirm ? (
-                                <>
+                                <div className="flex items-center bg-secondary/30 rounded-lg p-1 border border-border/50">
                                     {isTrash ? (
-                                        <Button variant="outline" size="sm" onClick={handleRestore} className="text-primary hover:text-primary mr-2 gap-2 h-8">
-                                            <RotateCcw className="h-4 w-4" />
+                                        <Button variant="ghost" size="sm" onClick={handleRestore} className="text-primary hover:text-primary hover:bg-primary/10 h-8 gap-2 rounded-md">
+                                            <RotateCcw className="h-3.5 w-3.5" />
                                             {t.detail.button_restore}
                                         </Button>
                                     ) : (
-                                        <Button variant="ghost" size="icon" onClick={() => setIsEditing(true)} className="text-muted-foreground hover:text-primary hover:bg-primary/10">
-                                            <Edit3 className="h-5 w-5" />
+                                        <Button variant="ghost" size="icon" onClick={() => setIsEditing(true)} className="h-8 w-8 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-md transition-colors" title="Edit">
+                                            <Edit3 className="h-4 w-4" />
                                         </Button>
                                     )}
-                                    <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm(true)} className="text-muted-foreground hover:text-destructive hover:bg-destructive/10">
-                                        <Trash2 className="h-5 w-5" />
+                                    <div className="w-[1px] h-4 bg-border/50 mx-1" />
+                                    <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm(true)} className="h-8 w-8 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors" title="Delete">
+                                        <Trash2 className="h-4 w-4" />
                                     </Button>
-                                </>
+                                </div>
                             ) : (
                                 <motion.div
                                     initial={{ opacity: 0, x: 10 }}
                                     animate={{ opacity: 1, x: 0 }}
-                                    className="flex items-center space-x-2 bg-destructive/10 px-3 py-1 rounded-full"
+                                    className="flex items-center space-x-2 bg-destructive/5 px-3 py-1.5 rounded-lg border border-destructive/20"
                                 >
-                                    <span className="text-xs text-destructive font-medium">{isTrash ? t.detail.confirm_permanent_delete : t.detail.confirm_delete}</span>
-                                    <Button variant="destructive" size="sm" onClick={handleDelete} className="h-7 px-3 text-xs">{isTrash ? t.detail.button_delete : t.detail.button_delete}</Button>
-                                    <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(false)} className="h-7 px-2 text-xs hover:bg-transparent">{t.detail.button_cancel}</Button>
+                                    <span className="text-xs text-destructive font-medium mr-1">{isTrash ? t.detail.confirm_permanent_delete : t.detail.confirm_delete}</span>
+                                    <Button variant="destructive" size="sm" onClick={handleDelete} className="h-7 px-3 text-xs rounded-md shadow-sm">{isTrash ? t.detail.button_delete : t.detail.button_delete}</Button>
+                                    <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(false)} className="h-7 px-2 text-xs hover:bg-destructive/10 text-destructive rounded-md">{t.detail.button_cancel}</Button>
                                 </motion.div>
                             )}
                         </>
@@ -311,189 +311,195 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 </div>
             </div>
 
-            <div className="flex-1 overflow-auto p-2">
-                <div className="grid grid-cols-12 gap-4">
-                    {/* Username - Half Width */}
-                    <div className="col-span-12 md:col-span-6 space-y-1.5">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_username}</label>
-                        {isEditing ? (
-                            <Input
-                                value={editForm.username}
-                                onChange={e => setEditForm({ ...editForm, username: e.target.value })}
-                                className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/50 h-9 text-sm"
-                            />
-                        ) : (
-                            <div className="group relative">
-                                <div className="flex items-center px-3 py-2 bg-secondary/30 rounded-md border border-transparent group-hover:border-border transition-colors text-sm font-medium h-9 truncate">
-                                    {data.username || <span className="text-muted-foreground/40">—</span>}
-                                </div>
-                                {data.username && (
-                                    <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.username!)} className="absolute right-0 top-0 h-9 w-9 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <Copy className="h-3.5 w-3.5" />
-                                    </Button>
+            <div className="flex-1 overflow-auto p-1">
+                <div className="grid grid-cols-12 gap-6 pb-8">
+                    <div className="col-span-12 bg-card/50 backdrop-blur-sm rounded-xl border border-border/50 p-5 shadow-sm space-y-5">
+                        <div className="grid grid-cols-12 gap-4">
+                            <div className="col-span-12 md:col-span-6 space-y-2">
+                                <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_username}</label>
+                                {isEditing ? (
+                                    <Input
+                                        value={editForm.username}
+                                        onChange={e => setEditForm({ ...editForm, username: e.target.value })}
+                                        className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/30 h-10 text-sm transition-all rounded-lg"
+                                        placeholder="Username"
+                                    />
+                                ) : (
+                                    <div className="group relative">
+                                        <div className="flex items-center px-4 py-2.5 bg-secondary/30 rounded-lg border border-transparent group-hover:border-border/60 transition-colors text-sm font-medium h-10 truncate select-all">
+                                            {data.username || <span className="text-muted-foreground/40 italic">No username</span>}
+                                        </div>
+                                        {data.username && (
+                                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.username!)} className="absolute right-1 top-1 h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-background/80 rounded-md">
+                                                <Copy className="h-3.5 w-3.5" />
+                                            </Button>
+                                        )}
+                                    </div>
                                 )}
                             </div>
-                        )}
+
+                            <div className="col-span-12 md:col-span-6 space-y-2">
+                                <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_password}</label>
+                                {isEditing ? (
+                                    <div className="space-y-1">
+                                        <div className="flex gap-2 relative">
+                                            <Input
+                                                type="text"
+                                                value={editForm.password}
+                                                onChange={e => setEditForm({ ...editForm, password: e.target.value })}
+                                                className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/30 font-mono h-10 text-sm transition-all rounded-lg"
+                                                placeholder="Password"
+                                            />
+                                            <Button
+                                                variant="outline"
+                                                size="icon"
+                                                className={cn("shrink-0 h-10 w-10 rounded-lg border-border/50", showGenerator && "border-primary text-primary bg-primary/10")}
+                                                onClick={() => setShowGenerator(!showGenerator)}
+                                            >
+                                                <Wand2 className="h-4 w-4" />
+                                            </Button>
+                                            {showGenerator && (
+                                                <div className="absolute right-0 top-12 z-50">
+                                                    <div className="fixed inset-0 z-40" onClick={() => setShowGenerator(false)} />
+                                                    <div className="relative z-50 animate-slide-up">
+                                                        <PasswordGenerator onSelect={(pwd) => {
+                                                            setEditForm({ ...editForm, password: pwd });
+                                                            setShowGenerator(false);
+                                                        }} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="flex gap-1 h-1 mt-2 opacity-80 rounded-full overflow-hidden">
+                                            {[0, 1, 2, 3].map((level) => {
+                                                const strength = checkPasswordStrength(editForm.password);
+                                                let color = "bg-secondary";
+                                                if (editForm.password.length > 0) {
+                                                    if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-secondary";
+                                                    if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-secondary";
+                                                    if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-secondary";
+                                                    if (strength === 3) color = "bg-green-500";
+                                                }
+                                                return (
+                                                    <div key={level} className={cn("flex-1 transition-colors duration-300", color)} />
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="group relative">
+                                        <div className="flex items-center justify-between px-4 py-2.5 bg-secondary/30 rounded-lg border border-transparent group-hover:border-border/60 transition-colors text-sm font-mono h-10">
+                                            <span className="tracking-wider">{showPassword ? data.password_decrypted : "••••••••••••••••"}</span>
+                                            <Button variant="ghost" size="sm" className="h-6 w-6 p-0 hover:bg-transparent text-muted-foreground hover:text-foreground transition-colors" onClick={() => setShowPassword(!showPassword)}>
+                                                {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                            </Button>
+                                        </div>
+                                        <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.password_decrypted)} className="absolute right-9 top-1 h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-background/80 rounded-md">
+                                            <Copy className="h-3.5 w-3.5" />
+                                        </Button>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
                     </div>
 
-                    {/* Password - Half Width */}
-                    <div className="col-span-12 md:col-span-6 space-y-1.5">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_password}</label>
-                        {isEditing ? (
-                            <div className="space-y-1">
-                                <div className="flex gap-2 relative">
+                    <div className="col-span-12 bg-card/50 backdrop-blur-sm rounded-xl border border-border/50 p-5 shadow-sm space-y-5">
+                        <div className="grid grid-cols-12 gap-4">
+                             <div className="col-span-12 space-y-2">
+                                <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_website}</label>
+                                {isEditing ? (
                                     <Input
-                                        type="text"
-                                        value={editForm.password}
-                                        onChange={e => setEditForm({ ...editForm, password: e.target.value })}
-                                        className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/50 font-mono h-9 text-sm"
+                                        value={editForm.url}
+                                        onChange={e => setEditForm({ ...editForm, url: e.target.value })}
+                                        className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/30 h-10 text-sm transition-all rounded-lg"
+                                        placeholder="https://example.com"
                                     />
-                                    <Button
-                                        variant="outline"
-                                        size="icon"
-                                        className={cn("shrink-0 h-9 w-9", showGenerator && "border-primary text-primary bg-primary/10")}
-                                        onClick={() => setShowGenerator(!showGenerator)}
-                                    >
-                                        <Wand2 className="h-3.5 w-3.5" />
-                                    </Button>
-                                    {showGenerator && (
-                                        <div className="absolute right-0 top-10 z-50">
-                                            <div className="fixed inset-0 z-40" onClick={() => setShowGenerator(false)} />
-                                            <div className="relative z-50">
-                                                <PasswordGenerator onSelect={(pwd) => {
-                                                    setEditForm({ ...editForm, password: pwd });
-                                                    setShowGenerator(false);
-                                                }} />
+                                ) : (
+                                    <div className="group relative">
+                                        <div
+                                            className={cn(
+                                                "flex items-center px-4 py-2.5 bg-secondary/30 rounded-lg border border-transparent group-hover:border-border/60 transition-colors text-sm h-10 truncate",
+                                                data.url ? "text-primary hover:underline cursor-pointer" : "text-muted-foreground/40 italic"
+                                            )}
+                                            onClick={() => data.url && window.open(data.url, '_blank')}
+                                        >
+                                            {data.url && <ExternalLink className="h-3.5 w-3.5 mr-2 opacity-70" />}
+                                            {data.url || "No website URL"}
+                                        </div>
+                                        {data.url && (
+                                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.url!)} className="absolute right-1 top-1 h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-background/80 rounded-md">
+                                                <Copy className="h-3.5 w-3.5" />
+                                            </Button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="col-span-12 md:col-span-6 space-y-2">
+                                <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_category}</label>
+                                {isEditing ? (
+                                    <CategorySelector
+                                        value={editForm.category || 'login'}
+                                        onChange={(val) => setEditForm({ ...editForm, category: val })}
+                                    />
+                                ) : (
+                                    <div className="flex items-center px-4 py-2.5 bg-secondary/30 rounded-lg border border-transparent text-sm h-10 font-medium">
+                                        <span className="capitalize">{data.category || 'Login'}</span>
+                                    </div>
+                                )}
+                            </div>
+
+                            {isEditing ? (
+                                <div className="col-span-12 md:col-span-6 space-y-2">
+                                    <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.create.label_totp}</label>
+                                    <Input
+                                        value={editForm.totpSecret}
+                                        onChange={e => setEditForm({ ...editForm, totpSecret: e.target.value.replace(/\s/g, '').toUpperCase() })}
+                                        placeholder={t.create.placeholder_totp}
+                                        className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/30 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans h-10 text-sm transition-all rounded-lg"
+                                    />
+                                </div>
+                            ) : (
+                                (data.totp_secret_decrypted) && (
+                                    <div className="col-span-12 space-y-2">
+                                        <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_totp}</label>
+                                        <div
+                                            className="group bg-blue-500/5 hover:bg-blue-500/10 border border-blue-500/10 hover:border-blue-500/20 rounded-xl h-20 flex flex-col items-center justify-center relative overflow-hidden cursor-pointer transition-all active:scale-[0.99] shadow-sm"
+                                            onClick={() => copyToClipboard(totpCode)}
+                                        >
+                                            <div className="absolute top-0 left-0 h-0.5 bg-primary transition-all duration-1000 ease-linear shadow-[0_0_10px_rgba(59,130,246,0.5)]" style={{ width: `${totpProgress * 100}%` }} />
+                                            <div className="flex items-center gap-4 z-10">
+                                                <div className="font-mono text-3xl font-bold tracking-[0.3em] text-foreground flex items-center space-x-4">
+                                                    <span>{totpCode.slice(0, 3)}</span>
+                                                    <span>{totpCode.slice(3)}</span>
+                                                </div>
+                                            </div>
+                                            <div className="absolute right-4 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity p-2 bg-background/50 rounded-lg backdrop-blur-sm">
+                                                <Copy className="h-4 w-4 text-primary" />
                                             </div>
                                         </div>
-                                    )}
-                                </div>
-                                <div className="flex gap-1 h-0.5 mt-1.5 opacity-80">
-                                    {[0, 1, 2, 3].map((level) => {
-                                        const strength = checkPasswordStrength(editForm.password);
-                                        let color = "bg-secondary";
-                                        if (editForm.password.length > 0) {
-                                            if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-secondary";
-                                            if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-secondary";
-                                            if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-secondary";
-                                            if (strength === 3) color = "bg-green-500";
-                                        }
-                                        return (
-                                            <div key={level} className={cn("flex-1 rounded-full transition-colors duration-300", color)} />
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="group relative">
-                                <div className="flex items-center justify-between px-3 py-2 bg-secondary/30 rounded-md border border-transparent group-hover:border-border transition-colors text-sm font-mono h-9">
-                                    <span>{showPassword ? data.password_decrypted : "••••••••••••••••"}</span>
-                                    <Button variant="ghost" size="sm" className="h-5 w-5 p-0 hover:bg-transparent" onClick={() => setShowPassword(!showPassword)}>
-                                        {showPassword ? <EyeOff className="h-3.5 w-3.5 text-muted-foreground" /> : <Eye className="h-3.5 w-3.5 text-muted-foreground" />}
-                                    </Button>
-                                </div>
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.password_decrypted)} className="absolute right-8 top-0 h-9 w-9 opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Website - Full Width */}
-                    <div className="col-span-12 space-y-1.5">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_website}</label>
-                        {isEditing ? (
-                            <Input
-                                value={editForm.url}
-                                onChange={e => setEditForm({ ...editForm, url: e.target.value })}
-                                className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/50 h-9 text-sm"
-                            />
-                        ) : (
-                            <div className="group relative">
-                                <div
-                                    className={cn(
-                                        "flex items-center px-3 py-2 bg-secondary/30 rounded-md border border-transparent group-hover:border-border transition-colors text-sm h-9 truncate",
-                                        data.url && "text-blue-500 hover:text-blue-600 cursor-pointer"
-                                    )}
-                                    onClick={() => data.url && window.open(data.url, '_blank')}
-                                >
-                                    {data.url || <span className="text-muted-foreground/40">—</span>}
-                                </div>
-                                {data.url && (
-                                    <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.url!)} className="absolute right-0 top-0 h-9 w-9 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <Copy className="h-3.5 w-3.5" />
-                                    </Button>
-                                )}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Category - Half Width */}
-                    <div className="col-span-12 md:col-span-6 space-y-1.5">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_category}</label>
-                        {isEditing ? (
-                            <CategorySelector
-                                value={editForm.category || 'login'}
-                                onChange={(val) => setEditForm({ ...editForm, category: val })}
-                            />
-                        ) : (
-                            <div className="flex items-center px-3 py-2 bg-secondary/30 rounded-md border border-transparent text-sm h-9">
-                                <span className="capitalize">{data.category || 'Login'}</span>
-                            </div>
-                        )}
-                    </div>
-
-                    {/* TOTP 2FA Secret - Half Width (Edit) or Full Width (View) */}
-                    {isEditing ? (
-                        <div className="col-span-12 md:col-span-6 space-y-1.5">
-                            <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.create.label_totp}</label>
-                            <Input
-                                value={editForm.totpSecret}
-                                onChange={e => setEditForm({ ...editForm, totpSecret: e.target.value.replace(/\s/g, '').toUpperCase() })}
-                                placeholder={t.create.placeholder_totp}
-                                className="bg-secondary/30 border-transparent focus-visible:bg-background focus-visible:border-primary/50 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans h-9 text-sm"
-                            />
+                                    </div>
+                                )
+                            )}
                         </div>
-                    ) : (
-                        (data.totp_secret_decrypted) && (
-                            <div className="col-span-12 space-y-1.5">
-                                <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_totp}</label>
-                                <div
-                                    className="group bg-blue-500/10 border border-blue-500/20 rounded-lg h-16 flex flex-col items-center justify-center relative overflow-hidden cursor-pointer hover:bg-blue-500/20 transition-all active:scale-[0.99]"
-                                    onClick={() => copyToClipboard(totpCode)}
-                                >
-                                    <div className="absolute top-0 left-0 h-0.5 bg-blue-500 transition-all duration-1000 ease-linear" style={{ width: `${totpProgress * 100}%` }} />
-                                    <div className="flex items-center gap-4 z-10">
-                                        <div className="font-mono text-2xl font-bold tracking-[0.2em] text-foreground flex items-center space-x-3">
-                                            <span>{totpCode.slice(0, 3)}</span>
-                                            <span>{totpCode.slice(3)}</span>
-                                        </div>
-                                    </div>
-                                    <div className="absolute right-4 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <Copy className="h-4 w-4 text-blue-500" />
-                                    </div>
-                                </div>
-                            </div>
-                        )
-                    )}
+                    </div>
 
-                    {/* Notes - Full Width, taller */}
-                    <div className="col-span-12 space-y-1.5 flex flex-col h-full">
-                        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider pl-1">{t.detail.label_notes}</label>
+                    <div className="col-span-12 bg-card/50 backdrop-blur-sm rounded-xl border border-border/50 p-5 shadow-sm space-y-2 flex flex-col h-full">
+                        <label className="text-[11px] font-bold text-muted-foreground/70 uppercase tracking-wider pl-1">{t.detail.label_notes}</label>
                         {isEditing ? (
                             <textarea
-                                className="w-full rounded-md border border-transparent bg-secondary/30 px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground/50 focus-visible:outline-none focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-primary/50 resize-y min-h-[120px]"
+                                className="w-full rounded-lg border border-transparent bg-secondary/30 px-4 py-3 text-sm shadow-inner placeholder:text-muted-foreground/50 focus-visible:outline-none focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-primary/20 resize-y min-h-[150px] transition-all"
                                 value={editForm.notes}
                                 onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
                             />
                         ) : (
-                            <div className="p-3 bg-secondary/30 rounded-md border border-transparent group-hover:border-border transition-colors text-sm whitespace-pre-wrap leading-relaxed min-h-[120px]">
+                            <div className="p-4 bg-secondary/30 rounded-lg border border-transparent text-sm whitespace-pre-wrap leading-relaxed min-h-[100px] text-foreground/80">
                                 {data.notes_decrypted || <span className="text-muted-foreground/40 italic">{t.detail.no_notes}</span>}
                             </div>
                         )}
                     </div>
                 </div>
             </div>
-        </div>
+        </motion.div>
     );
 }

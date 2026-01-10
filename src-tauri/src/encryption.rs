@@ -30,12 +30,11 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 
 pub fn encrypt(data: &str, key: &[u8; 32]) -> Result<String, String> {
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng); // 96-bits; unique per message
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
     
     let ciphertext = cipher.encrypt(&nonce, data.as_bytes())
         .map_err(|e| e.to_string())?;
     
-    // Format: nonce + ciphertext
     let mut combined = nonce.to_vec();
     combined.extend(ciphertext);
     
@@ -59,17 +58,10 @@ pub fn decrypt(encrypted_data: &str, key: &[u8; 32]) -> Result<String, String> {
     String::from_utf8(plaintext).map_err(|e| e.to_string())
 }
 
-// Derive a 32-byte key from password and salt for encryption functionality (distinct from auth hash)
-// This is critical: we don't use the Auth Hash to encrypt data. We derive a Key.
-pub fn derive_key(password: &str, salt: &str) -> [u8; 32] {
-    // In a real app we might use Argon2 here too, but for simplicity/speed mapping we might use PBKDF2 or just Argon2 with specific params.
-    // For now, let's use Argon2 to derive the key.
+pub fn derive_key(password: &str, salt: &str) -> Result<[u8; 32], String> {
     let argon2 = Argon2::default();
-    
-    // To get raw bytes:
     let mut output = [0u8; 32];
-    if let Err(e) = argon2.hash_password_into(password.as_bytes(), salt.as_bytes(), &mut output) {
-        panic!("Key derivation failed: {}", e);
-    }
-    output
+    argon2.hash_password_into(password.as_bytes(), salt.as_bytes(), &mut output)
+        .map_err(|e| format!("Key derivation failed: {}", e))?;
+    Ok(output)
 }

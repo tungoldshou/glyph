@@ -1,6 +1,6 @@
 use tauri::State;
 use crate::database::DbState;
-use crate::state::AppState;
+use crate::state::{AppState, EncryptionKey};
 use crate::encryption;
 use sqlx::Row;
 
@@ -90,12 +90,19 @@ pub async fn login(
     };
 
     if encryption::verify_password(&password, &hash) {
-        let key = encryption::derive_key(&password, &key_salt);
-        *state.key.lock().unwrap() = Some(key);
+        let key = encryption::derive_key(&password, &key_salt)?;
+        *state.key.lock().unwrap() = Some(EncryptionKey::new(key));
         return Ok(true);
     }
 
     Ok(false)
+}
+
+#[tauri::command]
+pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.key.lock().unwrap();
+    *guard = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -105,7 +112,7 @@ pub async fn get_entries(
 ) -> Result<Vec<VaultEntry>, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     // Only fetch non-deleted entries
@@ -120,10 +127,7 @@ pub async fn get_entries(
     for row in rows {
         let notes_enc: Option<String> = row.get("encrypted_notes");
         let notes_decrypted = match notes_enc {
-            Some(enc) => match encryption::decrypt(&enc, &key) {
-                Ok(dec) => Some(dec),
-                Err(_) => None, // Fail gracefully if decryption fails
-            },
+            Some(enc) => encryption::decrypt(&enc, &key).ok(),
             None => None,
         };
 
@@ -151,7 +155,7 @@ pub async fn get_trash_entries(
 ) -> Result<Vec<VaultEntry>, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     // Only fetch deleted entries
@@ -166,10 +170,7 @@ pub async fn get_trash_entries(
     for row in rows {
         let notes_enc: Option<String> = row.get("encrypted_notes");
         let notes_decrypted = match notes_enc {
-            Some(enc) => match encryption::decrypt(&enc, &key) {
-                Ok(dec) => Some(dec),
-                Err(_) => None, // Fail gracefully
-            },
+            Some(enc) => encryption::decrypt(&enc, &key).ok(),
             None => None,
         };
 
@@ -205,7 +206,7 @@ pub async fn create_entry(
 ) -> Result<String, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     let encrypted_password = encryption::encrypt(&password_clear, &key)?;
@@ -264,7 +265,7 @@ pub async fn update_entry(
 ) -> Result<(), String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     let encrypted_password = encryption::encrypt(&password_clear, &key)?;
@@ -312,7 +313,7 @@ pub async fn get_entry(
 ) -> Result<VaultEntryDetail, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     let row = sqlx::query(
@@ -450,7 +451,7 @@ pub async fn export_entries(
 ) -> Result<String, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     let rows = sqlx::query(
@@ -510,7 +511,7 @@ pub async fn import_entries(
 ) -> Result<usize, String> {
     let key = {
         let guard = state.key.lock().unwrap();
-        guard.clone().ok_or("Unauthorized")?
+        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
     // Get vault id
@@ -596,14 +597,14 @@ pub async fn change_master_password(
     }
 
     // 3. Derive keys
-    let old_key = encryption::derive_key(&old_password, &current_salt);
+    let old_key = encryption::derive_key(&old_password, &current_salt)?;
     
     let new_salt = uuid::Uuid::new_v4().to_string();
-    let new_key = encryption::derive_key(&new_password, &new_salt);
+    let new_key = encryption::derive_key(&new_password, &new_salt)?;
     let new_hash = encryption::hash_password(&new_password)?;
 
     // 4. Fetch all entries to re-encrypt
-    let rows = sqlx::query("SELECT id, title, username, password_encrypted, notes_encrypted, totp_secret_encrypted, url, category FROM entries")
+    let rows = sqlx::query("SELECT id, encrypted_password, encrypted_notes, encrypted_totp_secret FROM entries")
         .fetch_all(&db.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -612,28 +613,24 @@ pub async fn change_master_password(
 
     for row in rows {
         let id: String = row.get("id");
-        let _title: String = row.get("title"); // Not encrypted
-        let _username: Option<String> = row.get("username"); // Not encrypted
-        let _url: Option<String> = row.get("url"); // Not encrypted
-        let _category: Option<String> = row.get("category"); // Not encrypted
         
-        // Decrypt
-        let pwd_enc: String = row.get("password_encrypted");
+        // Decrypt with old key
+        let pwd_enc: String = row.get("encrypted_password");
         let pwd_dec = encryption::decrypt(&pwd_enc, &old_key)?;
 
-        let notes_enc: Option<String> = row.get("notes_encrypted");
+        let notes_enc: Option<String> = row.get("encrypted_notes");
         let notes_dec = match notes_enc {
             Some(enc) => Some(encryption::decrypt(&enc, &old_key)?),
             None => None,
         };
 
-        let totp_enc: Option<String> = row.get("totp_secret_encrypted");
+        let totp_enc: Option<String> = row.get("encrypted_totp_secret");
         let totp_dec = match totp_enc {
             Some(enc) => Some(encryption::decrypt(&enc, &old_key)?),
             None => None,
         };
 
-        // Re-encrypt
+        // Re-encrypt with new key
         let new_pwd_enc = encryption::encrypt(&pwd_dec, &new_key)?;
         let new_notes_enc = match notes_dec {
             Some(dec) => Some(encryption::encrypt(&dec, &new_key)?),
@@ -661,7 +658,7 @@ pub async fn change_master_password(
 
     // Update Entries
     for (id, pwd, notes, totp) in updates {
-        sqlx::query("UPDATE entries SET password_encrypted = ?, notes_encrypted = ?, totp_secret_encrypted = ?, updated_at = datetime('now') WHERE id = ?")
+        sqlx::query("UPDATE entries SET encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, updated_at = datetime('now') WHERE id = ?")
             .bind(pwd)
             .bind(notes)
             .bind(totp)
@@ -674,7 +671,7 @@ pub async fn change_master_password(
     tx.commit().await.map_err(|e| e.to_string())?;
 
     // 6. Update State
-    *state.key.lock().unwrap() = Some(new_key);
+    *state.key.lock().unwrap() = Some(EncryptionKey::new(new_key));
 
     Ok(())
 }
