@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import PasswordGenerator from "./PasswordGenerator";
 import { checkPasswordStrength } from "@/lib/password";
 import CategorySelector, { CATEGORIES } from "./CategorySelector";
 import { cn } from "@/lib/utils";
+import { createPortal } from "react-dom";
 
 interface EntryDetailProps {
     id: string;
@@ -54,6 +55,19 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     });
     const [saving, setSaving] = useState(false);
     const [showGenerator, setShowGenerator] = useState(false);
+    const generatorBtnRef = useRef<HTMLButtonElement>(null);
+    const [generatorPos, setGeneratorPos] = useState({ top: 0, right: 0 });
+
+    const toggleGenerator = () => {
+        if (!showGenerator && generatorBtnRef.current) {
+            const rect = generatorBtnRef.current.getBoundingClientRect();
+            setGeneratorPos({
+                top: rect.bottom + 8,
+                right: window.innerWidth - rect.right,
+            });
+        }
+        setShowGenerator(!showGenerator);
+    };
 
     const [totpCode, setTotpCode] = useState("");
     const [totpProgress, setTotpProgress] = useState(0);
@@ -351,23 +365,28 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                                                 placeholder="Password"
                                             />
                                             <Button
+                                                ref={generatorBtnRef}
                                                 variant="outline"
                                                 size="icon"
                                                 className={cn("shrink-0 h-10 w-10 rounded-lg border-border/50", showGenerator && "border-primary text-primary bg-primary/10")}
-                                                onClick={() => setShowGenerator(!showGenerator)}
+                                                onClick={toggleGenerator}
                                             >
                                                 <Wand2 className="h-4 w-4" />
                                             </Button>
-                                            {showGenerator && (
-                                                <div className="absolute right-0 top-12 z-50">
-                                                    <div className="fixed inset-0 z-40" onClick={() => setShowGenerator(false)} />
-                                                    <div className="relative z-50 animate-slide-up">
+                                            {showGenerator && createPortal(
+                                                <>
+                                                    <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
+                                                    <div
+                                                        className="fixed z-[9999] animate-slide-up"
+                                                        style={{ top: generatorPos.top, right: generatorPos.right }}
+                                                    >
                                                         <PasswordGenerator onSelect={(pwd) => {
                                                             setEditForm({ ...editForm, password: pwd });
                                                             setShowGenerator(false);
                                                         }} />
                                                     </div>
-                                                </div>
+                                                </>,
+                                                document.body
                                             )}
                                         </div>
                                         <div className="flex gap-1 h-1 mt-2 opacity-80 rounded-full overflow-hidden">
