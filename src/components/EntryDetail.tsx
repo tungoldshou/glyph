@@ -173,14 +173,16 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         try {
             await invoke("update_entry", {
                 id,
-                title: editForm.title,
-                username: editForm.username || null,
-                passwordClear: editForm.password,
-                notesClear: editForm.notes || null,
-                totpSecretClear: editForm.totpSecret || null,
-                url: editForm.url || null,
-                category: editForm.category,
-                isFavorite: editForm.isFavorite
+                payload: {
+                    title: editForm.title,
+                    username: editForm.username || null,
+                    passwordClear: editForm.password,
+                    notesClear: editForm.notes || null,
+                    totpSecretClear: editForm.totpSecret || null,
+                    url: editForm.url || null,
+                    category: editForm.category,
+                    isFavorite: editForm.isFavorite
+                }
             });
             setIsEditing(false);
             fetchDetail();

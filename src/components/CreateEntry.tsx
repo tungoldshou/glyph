@@ -69,14 +69,16 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
         setError("");
         try {
             await invoke("create_entry", {
-                title,
-                username: username || null,
-                passwordClear: password,
-                notesClear: notes || null,
-                totpSecretClear: totpSecret || null,
-                url: url || null,
-                category,
-                isFavorite: false
+                payload: {
+                    title,
+                    username: username || null,
+                    passwordClear: password,
+                    notesClear: notes || null,
+                    totpSecretClear: totpSecret || null,
+                    url: url || null,
+                    category,
+                    isFavorite: false
+                }
             });
             onSuccess();
         } catch (err) {

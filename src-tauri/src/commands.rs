@@ -11,7 +11,6 @@ pub struct VaultEntry {
     pub username: Option<String>,
     pub url: Option<String>,
     pub category: Option<String>,
-    pub notes_decrypted: Option<String>,
     pub is_favorite: bool,
     pub deleted_at: Option<String>,
     pub created_at: String,
@@ -31,6 +30,18 @@ pub struct VaultEntryDetail {
     pub is_favorite: bool,
     pub deleted_at: Option<String>,
     pub updated_at: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct EntryInput {
+    pub title: String,
+    pub username: Option<String>,
+    pub password_clear: String,
+    pub notes_clear: Option<String>,
+    pub totp_secret_clear: Option<String>,
+    pub url: Option<String>,
+    pub category: Option<String>,
+    pub is_favorite: bool,
 }
 
 #[tauri::command]
@@ -110,40 +121,29 @@ pub async fn get_entries(
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
-    let key = {
+    {
         let guard = state.key.lock().unwrap();
-        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
-    };
+        guard.as_ref().ok_or("Unauthorized")?;
+    }
 
-    // Only fetch non-deleted entries
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at, encrypted_notes FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
     )
     .fetch_all(&db.pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut entries = Vec::new();
-    for row in rows {
-        let notes_enc: Option<String> = row.get("encrypted_notes");
-        let notes_decrypted = match notes_enc {
-            Some(enc) => encryption::decrypt(&enc, &key).ok(),
-            None => None,
-        };
-
-        entries.push(VaultEntry {
-            id: row.get("id"),
-            title: row.get("title"),
-            username: row.get("username"),
-            url: row.get("url"),
-            category: row.get("category"),
-            notes_decrypted,
-            is_favorite: row.get("is_favorite"),
-            deleted_at: row.get("deleted_at"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-        });
-    }
+    let entries = rows.into_iter().map(|row| VaultEntry {
+        id: row.get("id"),
+        title: row.get("title"),
+        username: row.get("username"),
+        url: row.get("url"),
+        category: row.get("category"),
+        is_favorite: row.get("is_favorite"),
+        deleted_at: row.get("deleted_at"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }).collect();
 
     Ok(entries)
 }
@@ -153,54 +153,36 @@ pub async fn get_trash_entries(
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
-    let key = {
+    {
         let guard = state.key.lock().unwrap();
-        *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
-    };
+        guard.as_ref().ok_or("Unauthorized")?;
+    }
 
-    // Only fetch deleted entries
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at, encrypted_notes FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
     )
     .fetch_all(&db.pool)
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut entries = Vec::new();
-    for row in rows {
-        let notes_enc: Option<String> = row.get("encrypted_notes");
-        let notes_decrypted = match notes_enc {
-            Some(enc) => encryption::decrypt(&enc, &key).ok(),
-            None => None,
-        };
-
-        entries.push(VaultEntry {
-            id: row.get("id"),
-            title: row.get("title"),
-            username: row.get("username"),
-            url: row.get("url"),
-            category: row.get("category"),
-            notes_decrypted,
-            is_favorite: row.get("is_favorite"),
-            deleted_at: row.get("deleted_at"),
-            created_at: row.get("created_at"),
-            updated_at: row.get("updated_at"),
-        });
-    }
+    let entries = rows.into_iter().map(|row| VaultEntry {
+        id: row.get("id"),
+        title: row.get("title"),
+        username: row.get("username"),
+        url: row.get("url"),
+        category: row.get("category"),
+        is_favorite: row.get("is_favorite"),
+        deleted_at: row.get("deleted_at"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }).collect();
 
     Ok(entries)
 }
 
 #[tauri::command]
 pub async fn create_entry(
-    title: String,
-    username: Option<String>,
-    password_clear: String,
-    notes_clear: Option<String>,
-    totp_secret_clear: Option<String>,
-    url: Option<String>,
-    category: Option<String>,
-    is_favorite: bool,
+    payload: EntryInput,
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<String, String> {
@@ -209,18 +191,17 @@ pub async fn create_entry(
         *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
-    let encrypted_password = encryption::encrypt(&password_clear, &key)?;
-    let encrypted_notes = match notes_clear {
+    let encrypted_password = encryption::encrypt(&payload.password_clear, &key)?;
+    let encrypted_notes = match payload.notes_clear {
         Some(n) => Some(encryption::encrypt(&n, &key)?),
         None => None,
     };
-    let encrypted_totp_secret = match totp_secret_clear {
+    let encrypted_totp_secret = match payload.totp_secret_clear {
         Some(t) => Some(encryption::encrypt(&t, &key)?),
         None => None,
     };
 
     let id = uuid::Uuid::new_v4().to_string();
-    // Get vault id
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
         .fetch_one(&db.pool)
         .await
@@ -234,14 +215,14 @@ pub async fn create_entry(
     )
     .bind(&id)
     .bind(vault_id)
-    .bind(title)
-    .bind(username)
+    .bind(payload.title)
+    .bind(payload.username)
     .bind(encrypted_password)
     .bind(encrypted_notes)
     .bind(encrypted_totp_secret)
-    .bind(url)
-    .bind(category)
-    .bind(is_favorite)
+    .bind(payload.url)
+    .bind(payload.category)
+    .bind(payload.is_favorite)
     .execute(&db.pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -252,14 +233,7 @@ pub async fn create_entry(
 #[tauri::command]
 pub async fn update_entry(
     id: String,
-    title: String,
-    username: Option<String>,
-    password_clear: String,
-    notes_clear: Option<String>,
-    totp_secret_clear: Option<String>,
-    url: Option<String>,
-    category: Option<String>,
-    is_favorite: bool,
+    payload: EntryInput,
     db: State<'_, DbState>,
     state: State<'_, AppState>
 ) -> Result<(), String> {
@@ -268,34 +242,33 @@ pub async fn update_entry(
         *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
-    let encrypted_password = encryption::encrypt(&password_clear, &key)?;
-    let encrypted_notes = match notes_clear {
+    let encrypted_password = encryption::encrypt(&payload.password_clear, &key)?;
+    let encrypted_notes = match payload.notes_clear {
         Some(n) => Some(encryption::encrypt(&n, &key)?),
         None => None,
     };
-    let encrypted_totp_secret = match totp_secret_clear {
+    let encrypted_totp_secret = match payload.totp_secret_clear {
         Some(t) => Some(encryption::encrypt(&t, &key)?),
         None => None,
     };
-    
-    // Check if entry exists first? Or just update.
+
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query(
         r#"
-        UPDATE entries 
+        UPDATE entries
         SET title = ?, username = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, url = ?, category = ?, is_favorite = ?, updated_at = ?
         WHERE id = ?
         "#
     )
-    .bind(title)
-    .bind(username)
+    .bind(payload.title)
+    .bind(payload.username)
     .bind(encrypted_password)
     .bind(encrypted_notes)
     .bind(encrypted_totp_secret)
-    .bind(url)
-    .bind(category)
-    .bind(is_favorite)
+    .bind(payload.url)
+    .bind(payload.category)
+    .bind(payload.is_favorite)
     .bind(now)
     .bind(id)
     .execute(&db.pool)
@@ -464,7 +437,7 @@ pub async fn export_entries(
     let mut wtr = csv::Writer::from_writer(vec![]);
 
     // Write header
-    wtr.write_record(&["title", "username", "password", "notes", "totp", "url", "category"])
+    wtr.write_record(["title", "username", "password", "notes", "totp", "url", "category"])
         .map_err(|e| e.to_string())?;
 
     for row in rows {

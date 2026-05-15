@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useMemo } from "react";
+import { useEffect, useState, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useAppStore, VaultEntry } from "../store";
@@ -21,10 +21,6 @@ import { CATEGORIES } from "@/components/CategorySelector";
 type ViewState = "list" | "favorites" | "trash" | "create" | "detail" | "settings";
 
 export default function Dashboard() {
-    const entries = useAppStore((state) => state.entries);
-    const trashEntries = useAppStore((state) => state.trashEntries);
-    const setEntries = useAppStore((state) => state.setEntries);
-    const setTrashEntries = useAppStore((state) => state.setTrashEntries);
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const language = useAppStore((state) => state.language);
 
@@ -34,103 +30,34 @@ export default function Dashboard() {
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
     const [allEntries, setAllEntries] = useState<VaultEntry[]>([]);
+    const [allTrash, setAllTrash] = useState<VaultEntry[]>([]);
+    const [highlightedIndex, setHighlightedIndex] = useState(0);
+    const [refreshTick, setRefreshTick] = useState(0);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
 
-    useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => {
-            const cmdOrCtrl = e.metaKey || e.ctrlKey;
-            const key = e.key.toLowerCase();
-
-            if (cmdOrCtrl && (key === 'k' || key === 'f')) {
-                e.preventDefault();
-                e.stopPropagation();
-                if (view !== "list" && view !== "favorites" && view !== "trash") {
-                    setView("list");
-                    setSelectedId(null);
-                }
-                requestAnimationFrame(() => {
-                    searchInputRef.current?.focus();
-                    searchInputRef.current?.select();
-                });
-                return;
-            }
-            if (cmdOrCtrl && key === 'n') {
-                e.preventDefault();
-                if (view !== "trash") setView("create");
-                return;
-            }
-            if (e.key === 'Escape') {
-                if (selectedId) {
-                    setSelectedId(null);
-                    setView("list");
-                } else if (view === "create" || view === "settings" || view === "favorites") {
-                    setView("list");
-                } else if (searchQuery) {
-                    setSearchQuery("");
-                }
-            }
-        };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [view, selectedId, searchQuery]);
-
     const t = translations[language];
 
-    const fetchEntries = async () => {
+    const isListView = view === "list" || view === "favorites" || view === "trash";
+
+    const fetchData = useCallback(async () => {
         setLoading(true);
         try {
             if (view === "trash") {
-                const data = await invoke("get_trash_entries");
-                let trash = data as VaultEntry[];
-                if (searchQuery) {
-                    const fuse = new Fuse(trash, { keys: ['title', 'username', 'url'], threshold: 0.4 });
-                    trash = fuse.search(searchQuery).map(u => u.item);
-                }
-                setTrashEntries(trash);
-            } else {
-                const data = await invoke("get_entries");
-                const all = data as VaultEntry[];
-                setAllEntries(all);
-                let filtered = all;
-                if (view === "favorites") filtered = filtered.filter(e => e.is_favorite);
-                if (selectedCategory && view !== "favorites") filtered = filtered.filter(e => e.category === selectedCategory);
-                if (searchQuery) {
-                    const fuse = new Fuse(filtered, { keys: ['title', 'username', 'url'], threshold: 0.4 });
-                    filtered = fuse.search(searchQuery).map(r => r.item);
-                }
-                setEntries(filtered);
+                const data = await invoke<VaultEntry[]>("get_trash_entries");
+                setAllTrash(data);
+            } else if (view === "list" || view === "favorites") {
+                const data = await invoke<VaultEntry[]>("get_entries");
+                setAllEntries(data);
             }
         } catch (e) {
             console.error(e);
         } finally {
             setLoading(false);
         }
-    };
+    }, [view]);
 
-    useEffect(() => {
-        if (view === "list" || view === "favorites" || view === "trash") {
-            fetchEntries();
-        }
-    }, [view, searchQuery, selectedCategory]);
-
-    const counts = useMemo(() => {
-        const byCategory: Record<string, number> = {};
-        let favs = 0;
-        for (const e of allEntries) {
-            const c = e.category || 'login';
-            byCategory[c] = (byCategory[c] || 0) + 1;
-            if (e.is_favorite) favs++;
-        }
-        return { total: allEntries.length, favs, byCategory };
-    }, [allEntries]);
-
-    const handleLogout = async () => {
-        try { await invoke("logout"); } catch (e) { console.error("Logout failed", e); }
-        setAuthenticated(false);
-    };
-
-    const copyToClipboard = async (text: string, label: string) => {
+    const copyToClipboard = useCallback(async (text: string, label: string) => {
         try {
             await writeText(text);
             toast.success(`${label} copied`, { duration: 1500 });
@@ -138,13 +65,9 @@ export default function Dashboard() {
             console.error('Failed to copy', err);
             toast.error(`Failed to copy ${label}`);
         }
-    };
+    }, []);
 
-    const handleCopyUsername = (e: React.MouseEvent, username: string) => { e.stopPropagation(); copyToClipboard(username, "Username"); };
-    const handleCopyURL = (e: React.MouseEvent, url: string) => { e.stopPropagation(); copyToClipboard(url, "URL"); };
-
-    const handleCopyPassword = async (e: React.MouseEvent, id: string) => {
-        e.stopPropagation();
+    const copyPasswordById = useCallback(async (id: string) => {
         try {
             const detail: any = await invoke("get_entry", { id });
             if (detail?.password_decrypted) await copyToClipboard(detail.password_decrypted, "Password");
@@ -152,10 +75,9 @@ export default function Dashboard() {
             console.error(err);
             toast.error("Failed to fetch password");
         }
-    };
+    }, [copyToClipboard]);
 
-    const handleCopyTOTP = async (e: React.MouseEvent, id: string) => {
-        e.stopPropagation();
+    const copyTOTPById = useCallback(async (id: string) => {
         try {
             const detail: any = await invoke("get_entry", { id });
             if (detail?.totp_secret_decrypted) {
@@ -171,9 +93,157 @@ export default function Dashboard() {
             console.error(err);
             toast.error("Failed to generate 2FA code");
         }
+    }, [copyToClipboard]);
+
+    useEffect(() => {
+        if (isListView) fetchData();
+    }, [view, refreshTick, fetchData, isListView]);
+
+    const currentList = useMemo(() => {
+        let list: VaultEntry[];
+        if (view === "trash") list = allTrash;
+        else if (view === "favorites") list = allEntries.filter(e => e.is_favorite);
+        else if (selectedCategory) list = allEntries.filter(e => e.category === selectedCategory);
+        else list = allEntries;
+
+        if (searchQuery) {
+            const fuse = new Fuse(list, { keys: ['title', 'username', 'url'], threshold: 0.4 });
+            list = fuse.search(searchQuery).map(r => r.item);
+        } else {
+            list = [...list].sort((a, b) =>
+                a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
+            );
+        }
+        return list;
+    }, [view, allEntries, allTrash, selectedCategory, searchQuery]);
+
+    const groupedList = useMemo(() => {
+        if (searchQuery) return null;
+        const groups: { letter: string; startIndex: number; items: VaultEntry[] }[] = [];
+        let lastLetter = '';
+        currentList.forEach((entry, idx) => {
+            const ch = (entry.title || '').trim()[0] || '#';
+            let letter: string;
+            if (/[A-Za-z]/.test(ch)) letter = ch.toUpperCase();
+            else if (/[一-鿿]/.test(ch)) letter = ch;
+            else letter = '#';
+            if (letter !== lastLetter) {
+                groups.push({ letter, startIndex: idx, items: [] });
+                lastLetter = letter;
+            }
+            groups[groups.length - 1].items.push(entry);
+        });
+        return groups.length > 1 ? groups : null;
+    }, [currentList, searchQuery]);
+
+    useEffect(() => { setHighlightedIndex(0); }, [view, selectedCategory, searchQuery]);
+
+    useEffect(() => {
+        if (highlightedIndex >= currentList.length) {
+            setHighlightedIndex(Math.max(0, currentList.length - 1));
+        }
+    }, [currentList, highlightedIndex]);
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            const cmdOrCtrl = e.metaKey || e.ctrlKey;
+            const key = e.key.toLowerCase();
+
+            if (cmdOrCtrl && (key === 'k' || key === 'f')) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!isListView) {
+                    setView("list");
+                    setSelectedId(null);
+                }
+                requestAnimationFrame(() => {
+                    searchInputRef.current?.focus();
+                    searchInputRef.current?.select();
+                });
+                return;
+            }
+            if (cmdOrCtrl && key === 'n') {
+                e.preventDefault();
+                if (view !== "trash") setView("create");
+                return;
+            }
+
+            if (cmdOrCtrl && (key === 'c' || key === 'b' || key === '\\')) {
+                if (!isListView) return;
+                const target = currentList[highlightedIndex];
+                if (!target) return;
+                const sel = window.getSelection();
+                if (sel && sel.toString().length > 0) return;
+                e.preventDefault();
+                if (key === 'c') copyPasswordById(target.id);
+                else if (key === 'b') {
+                    if (target.username) copyToClipboard(target.username, "Username");
+                    else toast.info("No username for this entry");
+                }
+                else copyTOTPById(target.id);
+                return;
+            }
+            if (e.key === 'Escape') {
+                if (selectedId) {
+                    setSelectedId(null);
+                    setView("list");
+                } else if (view === "create" || view === "settings" || view === "favorites") {
+                    setView("list");
+                } else if (searchQuery) {
+                    setSearchQuery("");
+                }
+                return;
+            }
+
+            if (isListView && !selectedId && !cmdOrCtrl) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setHighlightedIndex(i => Math.min(currentList.length - 1, i + 1));
+                    return;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedIndex(i => Math.max(0, i - 1));
+                    return;
+                }
+                if (e.key === 'Enter') {
+                    const target = currentList[highlightedIndex];
+                    if (target) {
+                        e.preventDefault();
+                        setSelectedId(target.id);
+                        setView("detail");
+                    }
+                    return;
+                }
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [view, selectedId, searchQuery, isListView, currentList, highlightedIndex, copyPasswordById, copyTOTPById]);
+
+    const counts = useMemo(() => {
+        const byCategory: Record<string, number> = {};
+        let favs = 0;
+        for (const e of allEntries) {
+            const c = e.category || 'login';
+            byCategory[c] = (byCategory[c] || 0) + 1;
+            if (e.is_favorite) favs++;
+        }
+        return { total: allEntries.length, favs, byCategory };
+    }, [allEntries]);
+
+    const triggerRefresh = useCallback(() => setRefreshTick(t => t + 1), []);
+
+    const handleLogout = async () => {
+        try { await invoke("logout"); } catch (e) { console.error("Logout failed", e); }
+        setAuthenticated(false);
     };
 
-    const currentList = view === "trash" ? trashEntries : entries;
+    const handleCopyUsername = (e: React.MouseEvent, username: string) => { e.stopPropagation(); copyToClipboard(username, "Username"); };
+    const handleCopyURL = (e: React.MouseEvent, url: string) => { e.stopPropagation(); copyToClipboard(url, "URL"); };
+    const handleCopyPassword = (e: React.MouseEvent, id: string) => { e.stopPropagation(); copyPasswordById(id); };
+    const handleCopyTOTP = (e: React.MouseEvent, id: string) => { e.stopPropagation(); copyTOTPById(id); };
+
     const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 
     const navBtn = (active: boolean, danger = false) =>
@@ -302,75 +372,95 @@ export default function Dashboard() {
                                 exit={{ opacity: 0 }}
                                 transition={{ duration: 0.12 }}
                             >
-                                {currentList.map((entry) => {
-                                    const av = avatarFor(entry.title);
-                                    const stop = (e: React.MouseEvent) => e.stopPropagation();
-                                    return (
-                                        <div
-                                            key={entry.id}
-                                            className="group flex items-center px-4 h-12 cursor-pointer hover:bg-muted/60 transition-colors border-b border-border/50"
-                                            onClick={() => { setSelectedId(entry.id); setView("detail"); }}
-                                        >
+                                {(() => {
+                                    const renderRow = (entry: VaultEntry, flatIdx: number) => {
+                                        const av = avatarFor(entry.title);
+                                        const stop = (e: React.MouseEvent) => e.stopPropagation();
+                                        const isHighlighted = flatIdx === highlightedIndex;
+                                        return (
                                             <div
-                                                className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-[12px] font-semibold mr-3"
-                                                style={av.style}
+                                                key={entry.id}
+                                                ref={isHighlighted ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
+                                                className={cn(
+                                                    "group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50",
+                                                    isHighlighted ? "bg-accent" : "hover:bg-muted/60"
+                                                )}
+                                                onMouseEnter={() => setHighlightedIndex(flatIdx)}
+                                                onClick={() => { setSelectedId(entry.id); setView("detail"); }}
                                             >
-                                                {av.letter}
-                                            </div>
+                                                <div
+                                                    className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-[12px] font-semibold mr-3"
+                                                    style={av.style}
+                                                >
+                                                    {av.letter}
+                                                </div>
 
-                                            <div className="flex-1 min-w-0 flex items-baseline gap-2">
-                                                <span className="text-[13.5px] font-medium text-foreground truncate">{entry.title}</span>
-                                                {entry.is_favorite && <Star className="h-3 w-3 text-brand fill-brand shrink-0 self-center" />}
-                                                <span className="text-[12.5px] text-muted-foreground truncate flex-1">
-                                                    {entry.username || entry.url || ""}
-                                                </span>
-                                            </div>
+                                                <div className="flex-1 min-w-0 flex items-baseline gap-2">
+                                                    <span className="text-[13.5px] font-medium text-foreground truncate">{entry.title}</span>
+                                                    {entry.is_favorite && <Star className="h-3 w-3 text-brand fill-brand shrink-0 self-center" />}
+                                                    <span className="text-[12.5px] text-muted-foreground truncate flex-1">
+                                                        {entry.username || entry.url || ""}
+                                                    </span>
+                                                </div>
 
-                                            <div
-                                                className="flex items-center gap-0 shrink-0 ml-2"
-                                                onMouseDown={stop}
-                                                onPointerDown={stop}
-                                            >
-                                                {entry.username && (
+                                                <div
+                                                    className="flex items-center gap-0 shrink-0 ml-2"
+                                                    onMouseDown={stop}
+                                                    onPointerDown={stop}
+                                                >
+                                                    {entry.username && (
+                                                        <button
+                                                            type="button"
+                                                            className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                            onClick={(e) => handleCopyUsername(e, entry.username!)}
+                                                            title={t.dashboard?.copy_username || "Copy Username"}
+                                                        >
+                                                            <User className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
                                                     <button
                                                         type="button"
                                                         className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                        onClick={(e) => handleCopyUsername(e, entry.username!)}
-                                                        title={t.dashboard?.copy_username || "Copy Username"}
+                                                        onClick={(e) => handleCopyPassword(e, entry.id)}
+                                                        title={t.dashboard?.copy_password || "Copy Password"}
                                                     >
-                                                        <User className="h-3.5 w-3.5" />
+                                                        <Key className="h-3.5 w-3.5" />
                                                     </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                    onClick={(e) => handleCopyPassword(e, entry.id)}
-                                                    title={t.dashboard?.copy_password || "Copy Password"}
-                                                >
-                                                    <Key className="h-3.5 w-3.5" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                    onClick={(e) => handleCopyTOTP(e, entry.id)}
-                                                    title={t.dashboard?.copy_totp || "Copy 2FA"}
-                                                >
-                                                    <Smartphone className="h-3.5 w-3.5" />
-                                                </button>
-                                                {entry.url && (
                                                     <button
                                                         type="button"
                                                         className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                        onClick={(e) => handleCopyURL(e, entry.url!)}
-                                                        title={t.dashboard?.copy_url || "Copy URL"}
+                                                        onClick={(e) => handleCopyTOTP(e, entry.id)}
+                                                        title={t.dashboard?.copy_totp || "Copy 2FA"}
                                                     >
-                                                        <Copy className="h-3.5 w-3.5" />
+                                                        <Smartphone className="h-3.5 w-3.5" />
                                                     </button>
-                                                )}
+                                                    {entry.url && (
+                                                        <button
+                                                            type="button"
+                                                            className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                            onClick={(e) => handleCopyURL(e, entry.url!)}
+                                                            title={t.dashboard?.copy_url || "Copy URL"}
+                                                        >
+                                                            <Copy className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </div>
-                                        </div>
-                                    );
-                                })}
+                                        );
+                                    };
+
+                                    if (groupedList) {
+                                        return groupedList.map(group => (
+                                            <div key={group.letter}>
+                                                <div className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm px-4 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/70 border-b border-border/40">
+                                                    {group.letter}
+                                                </div>
+                                                {group.items.map((entry, i) => renderRow(entry, group.startIndex + i))}
+                                            </div>
+                                        ));
+                                    }
+                                    return currentList.map((entry, idx) => renderRow(entry, idx));
+                                })()}
                                 {currentList.length === 0 && !loading && (
                                     <div className="flex flex-col items-center justify-center py-24 text-muted-foreground">
                                         <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center mb-3">
@@ -391,7 +481,7 @@ export default function Dashboard() {
                                 transition={{ duration: 0.12 }}
                                 className="max-w-xl mx-auto px-6 py-6"
                             >
-                                <CreateEntry onBack={() => setView("list")} onSuccess={() => setView("list")} />
+                                <CreateEntry onBack={() => setView("list")} onSuccess={() => { triggerRefresh(); setView("list"); }} />
                             </motion.div>
                         )}
 
@@ -406,8 +496,8 @@ export default function Dashboard() {
                             >
                                 <EntryDetail
                                     id={selectedId}
-                                    onBack={() => { setSelectedId(null); setView("list"); }}
-                                    onDelete={() => { setSelectedId(null); setView("list"); }}
+                                    onBack={() => { triggerRefresh(); setSelectedId(null); setView("list"); }}
+                                    onDelete={() => { triggerRefresh(); setSelectedId(null); setView("list"); }}
                                 />
                             </motion.div>
                         )}
