@@ -3,11 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, ArrowBigUp } from "lucide-react";
 import { translations } from "@/lib/i18n";
 import { toast } from "sonner";
 import { checkPasswordStrength } from "@/lib/password";
 import { cn } from "@/lib/utils";
+import { useCapsLock } from "@/hooks/useCapsLock";
 
 interface LoginProps {
     isSetup: boolean;
@@ -27,6 +28,7 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
 
     const strength = isSetup ? checkPasswordStrength(password) : 0;
     const strengthLabels = [t.login.strength_weak, t.login.strength_fair, t.login.strength_good, t.login.strength_strong];
+    const capsLock = useCapsLock();
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -113,9 +115,17 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             disabled={loading}
-                            className="h-10 pr-20"
+                            className={cn("h-10 pr-20", capsLock && "pr-28")}
                             autoFocus
                         />
+                        {capsLock && (
+                            <span
+                                className="absolute right-20 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1.5 py-0.5"
+                                title={t.login.caps_lock_on}
+                            >
+                                <ArrowBigUp className="h-3 w-3" />
+                            </span>
+                        )}
                         <Button
                             type="button"
                             size="icon"
@@ -168,8 +178,16 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                                 value={confirm}
                                 onChange={(e) => setConfirm(e.target.value)}
                                 disabled={loading}
-                                className="h-10"
+                                className={cn("h-10", capsLock && "pr-10")}
                             />
+                            {capsLock && (
+                                <span
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1.5 py-0.5"
+                                    title={t.login.caps_lock_on}
+                                >
+                                    <ArrowBigUp className="h-3 w-3" />
+                                </span>
+                            )}
                         </div>
                     )}
 

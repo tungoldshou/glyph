@@ -7,6 +7,8 @@ import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
 import PasswordGenerator from "./PasswordGenerator";
 import { checkPasswordStrength } from "@/lib/password";
+import { useCapsLock } from "@/hooks/useCapsLock";
+import { ArrowBigUp } from "lucide-react";
 import CategorySelector from "./CategorySelector";
 import { cn } from "@/lib/utils";
 import { createPortal } from "react-dom";
@@ -62,6 +64,7 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
 
     const language = useAppStore((state) => state.language);
     const t = translations[language];
+    const capsLock = useCapsLock();
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -121,7 +124,17 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                     <Field label={t.create.label_password}>
                         <div className="space-y-1.5">
                             <div className="flex gap-1.5 relative">
-                                <Input type="text" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" className="h-8 font-mono" />
+                                <div className="relative flex-1">
+                                    <Input type="text" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" className={cn("h-8 font-mono", capsLock && "pr-8")} />
+                                    {capsLock && (
+                                        <span
+                                            className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1 py-0.5"
+                                            title={t.login.caps_lock_on}
+                                        >
+                                            <ArrowBigUp className="h-3 w-3" />
+                                        </span>
+                                    )}
+                                </div>
                                 <Button
                                     ref={generatorBtnRef}
                                     type="button"

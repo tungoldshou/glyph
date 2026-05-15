@@ -18,6 +18,7 @@ export const translations = {
             strength_strong: "Strong",
             show_password: "Show password",
             hide_password: "Hide password",
+            caps_lock_on: "Caps Lock is on",
             upgrading_vault: "Upgrading vault security…",
             upgraded_vault: "Vault security upgraded. Backup saved to {path}",
             upgrade_failed: "Vault upgrade failed (data is safe). Will retry on next login."
@@ -162,6 +163,7 @@ export const translations = {
             strength_strong: "极强",
             show_password: "显示密码",
             hide_password: "隐藏密码",
+            caps_lock_on: "大写锁定已开启",
             upgrading_vault: "正在升级金库加密…",
             upgraded_vault: "金库加密已升级。备份位置：{path}",
             upgrade_failed: "金库升级失败（数据未受影响），下次登录会再次尝试。"

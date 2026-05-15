@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, Copy, Eye, EyeOff, Trash2, Loader2, Edit3, Save, X, Wand2, Star, RotateCcw, ExternalLink } from "lucide-react";
+import { ArrowLeft, Copy, Eye, EyeOff, Trash2, Loader2, Edit3, Save, X, Wand2, Star, RotateCcw, ExternalLink, ArrowBigUp } from "lucide-react";
 import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
 import * as OTPAuth from "otpauth";
@@ -13,6 +13,7 @@ import { checkPasswordStrength } from "@/lib/password";
 import CategorySelector from "./CategorySelector";
 import { cn } from "@/lib/utils";
 import { createPortal } from "react-dom";
+import { useCapsLock } from "@/hooks/useCapsLock";
 
 interface EntryDetailProps {
     id: string;
@@ -90,6 +91,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     const language = useAppStore((state) => state.language);
     const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
     const t = translations[language];
+    const capsLock = useCapsLock();
 
     const fetchDetail = useCallback(async () => {
         try {
@@ -319,7 +321,17 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                         {isEditing ? (
                             <div className="space-y-1.5">
                                 <div className="flex gap-1.5 relative">
-                                    <Input type="text" value={editForm.password} onChange={e => setEditForm({ ...editForm, password: e.target.value })} className="h-8 font-mono" placeholder="Password" />
+                                    <div className="relative flex-1">
+                                        <Input type="text" value={editForm.password} onChange={e => setEditForm({ ...editForm, password: e.target.value })} className={cn("h-8 font-mono", capsLock && "pr-8")} placeholder="Password" />
+                                        {capsLock && (
+                                            <span
+                                                className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1 py-0.5"
+                                                title={t.login.caps_lock_on}
+                                            >
+                                                <ArrowBigUp className="h-3 w-3" />
+                                            </span>
+                                        )}
+                                    </div>
                                     <Button ref={generatorBtnRef} variant="outline" size="icon" className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")} onClick={toggleGenerator}>
                                         <Wand2 className="h-3.5 w-3.5" />
                                     </Button>
