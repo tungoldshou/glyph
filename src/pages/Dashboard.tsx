@@ -39,13 +39,26 @@ export default function Dashboard() {
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'f')) {
+            const cmdOrCtrl = e.metaKey || e.ctrlKey;
+            const key = e.key.toLowerCase();
+
+            if (cmdOrCtrl && (key === 'k' || key === 'f')) {
                 e.preventDefault();
-                searchInputRef.current?.focus();
+                e.stopPropagation();
+                if (view !== "list" && view !== "favorites" && view !== "trash") {
+                    setView("list");
+                    setSelectedId(null);
+                }
+                requestAnimationFrame(() => {
+                    searchInputRef.current?.focus();
+                    searchInputRef.current?.select();
+                });
+                return;
             }
-            if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+            if (cmdOrCtrl && key === 'n') {
                 e.preventDefault();
                 if (view !== "trash") setView("create");
+                return;
             }
             if (e.key === 'Escape') {
                 if (selectedId) {
