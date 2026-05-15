@@ -16,6 +16,24 @@ interface BackupInfo {
     modified: string;
 }
 
+interface ImportPreviewItem {
+    title: string;
+    username?: string;
+    url?: string;
+    category?: string;
+    hasTotp: boolean;
+}
+
+interface ImportPreviewError {
+    row: number;
+    message: string;
+}
+
+interface ImportPreview {
+    valid: ImportPreviewItem[];
+    errors: ImportPreviewError[];
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
     return (
         <div className="mb-8">
@@ -55,6 +73,7 @@ export default function Settings() {
     const [changePwdForm, setChangePwdForm] = useState({ old: "", new: "", confirm: "" });
     const [changePwdError, setChangePwdError] = useState("");
     const [backupList, setBackupList] = useState<BackupInfo[]>([]);
+    const [importPreview, setImportPreview] = useState<{ csv: string; preview: ImportPreview } | null>(null);
 
     useEffect(() => {
         invoke<BackupInfo[]>("list_backups").then(setBackupList).catch(console.error);
@@ -110,9 +129,23 @@ export default function Settings() {
             });
             if (filePath) {
                 const csvData = await readTextFile(filePath);
-                const count = await invoke<number>("import_entries", { csvData });
-                toast.success(t.settings.import_success.replace("{count}", count.toString()));
+                const preview = await invoke<ImportPreview>("preview_import_entries", { csvData });
+                setImportPreview({ csv: csvData, preview });
             }
+        } catch (e) {
+            toast.error(String(e));
+        } finally {
+            setProcessing(false);
+        }
+    };
+
+    const handleConfirmImport = async () => {
+        if (!importPreview) return;
+        setProcessing(true);
+        try {
+            const count = await invoke<number>("import_entries", { csvData: importPreview.csv });
+            toast.success(t.settings.import_success.replace("{count}", count.toString()));
+            setImportPreview(null);
         } catch (e) {
             toast.error(String(e));
         } finally {
@@ -312,6 +345,95 @@ export default function Settings() {
                                     {processing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Check className="h-3.5 w-3.5 mr-1.5" />{t.create.button_save}</>}
                                 </Button>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {importPreview && (
+                <div
+                    className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
+                    onClick={() => !processing && setImportPreview(null)}
+                >
+                    <div
+                        className="bg-card border border-border rounded-lg w-full max-w-lg flex flex-col max-h-[80vh]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
+                            <div>
+                                <h3 className="text-[14px] font-semibold">{t.settings.import_preview_title}</h3>
+                                <p className="text-[11.5px] text-muted-foreground mt-0.5">
+                                    {t.settings.import_preview_summary
+                                        .replace("{valid}", importPreview.preview.valid.length.toString())
+                                        .replace("{errors}", importPreview.preview.errors.length.toString())}
+                                </p>
+                            </div>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" onClick={() => !processing && setImportPreview(null)}>
+                                <X className="h-3.5 w-3.5" />
+                            </Button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto px-5 py-3 space-y-4">
+                            {importPreview.preview.errors.length > 0 && (
+                                <div>
+                                    <div className="text-[11px] font-medium uppercase tracking-wider text-destructive mb-1.5">
+                                        {t.settings.import_preview_errors} · {importPreview.preview.errors.length}
+                                    </div>
+                                    <div className="space-y-0.5 border border-destructive/20 rounded-md bg-destructive/5 p-2">
+                                        {importPreview.preview.errors.map((err) => (
+                                            <div key={err.row} className="text-[12px] flex gap-2">
+                                                <span className="text-destructive font-mono shrink-0">L{err.row}</span>
+                                                <span className="text-foreground/80">{err.message}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {importPreview.preview.valid.length > 0 ? (
+                                <div>
+                                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-1.5">
+                                        {t.settings.import_preview_valid} · {importPreview.preview.valid.length}
+                                    </div>
+                                    <div className="border border-border rounded-md divide-y divide-border">
+                                        {importPreview.preview.valid.map((item, i) => (
+                                            <div key={i} className="px-3 py-2 flex items-baseline justify-between gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="text-[13px] truncate text-foreground">{item.title}</div>
+                                                    {(item.username || item.url) && (
+                                                        <div className="text-[11.5px] text-muted-foreground truncate">
+                                                            {item.username || item.url}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                {item.hasTotp && (
+                                                    <span className="text-[10px] text-brand bg-brand-soft rounded px-1.5 py-0.5 shrink-0 font-mono">2FA</span>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="text-[12px] text-muted-foreground text-center py-4">{t.settings.import_preview_empty}</div>
+                            )}
+                        </div>
+
+                        <div className="flex justify-end gap-1.5 px-5 py-3 border-t border-border shrink-0">
+                            <Button variant="ghost" size="sm" disabled={processing} onClick={() => setImportPreview(null)}>
+                                {t.detail.button_cancel}
+                            </Button>
+                            <Button
+                                size="sm"
+                                disabled={processing || importPreview.preview.valid.length === 0}
+                                onClick={handleConfirmImport}
+                            >
+                                {processing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : (
+                                    <>
+                                        <Upload className="h-3.5 w-3.5 mr-1.5" />
+                                        {t.settings.import_preview_confirm.replace("{count}", importPreview.preview.valid.length.toString())}
+                                    </>
+                                )}
+                            </Button>
                         </div>
                     </div>
                 </div>

@@ -477,6 +477,76 @@ pub async fn export_entries(
     Ok(data)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewItem {
+    pub title: String,
+    pub username: Option<String>,
+    pub url: Option<String>,
+    pub category: Option<String>,
+    pub has_totp: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewError {
+    pub row: usize,
+    pub message: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub valid: Vec<ImportPreviewItem>,
+    pub errors: Vec<ImportPreviewError>,
+}
+
+fn opt_string(s: &str) -> Option<String> {
+    if s.is_empty() { None } else { Some(s.to_string()) }
+}
+
+#[tauri::command]
+pub async fn preview_import_entries(csv_data: String) -> Result<ImportPreview, String> {
+    let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
+    let mut valid = Vec::new();
+    let mut errors = Vec::new();
+
+    for (idx, result) in rdr.records().enumerate() {
+        let row_num = idx + 2; // header is row 1, data starts at row 2
+        match result {
+            Err(e) => {
+                errors.push(ImportPreviewError { row: row_num, message: e.to_string() });
+                continue;
+            }
+            Ok(record) => {
+                if record.len() < 3 {
+                    errors.push(ImportPreviewError { row: row_num, message: format!("Need at least 3 columns (title, username, password); got {}", record.len()) });
+                    continue;
+                }
+                let title = record.get(0).unwrap_or("").trim().to_string();
+                if title.is_empty() {
+                    errors.push(ImportPreviewError { row: row_num, message: "Title is empty".into() });
+                    continue;
+                }
+                let password = record.get(2).unwrap_or("");
+                if password.is_empty() {
+                    errors.push(ImportPreviewError { row: row_num, message: "Password is empty".into() });
+                    continue;
+                }
+                valid.push(ImportPreviewItem {
+                    title,
+                    username: record.get(1).and_then(|s| opt_string(s)),
+                    url: record.get(5).and_then(|s| opt_string(s)),
+                    category: record.get(6).and_then(|s| opt_string(s)),
+                    has_totp: record.get(4).map(|s| !s.is_empty()).unwrap_or(false),
+                });
+            }
+        }
+    }
+
+    Ok(ImportPreview { valid, errors })
+}
+
 #[tauri::command]
 pub async fn import_entries(
     csv_data: String,
@@ -488,7 +558,6 @@ pub async fn import_entries(
         *guard.as_ref().ok_or("Unauthorized")?.as_bytes()
     };
 
-    // Get vault id
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
         .fetch_one(&db.pool)
         .await
@@ -497,18 +566,23 @@ pub async fn import_entries(
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
     let mut count = 0;
 
+    // Skip bad rows silently — user already saw them in preview.
     for result in rdr.records() {
-        let record = result.map_err(|e| e.to_string())?;
-        // Expected columns: title, username, password, notes, totp, url, category
-        if record.len() < 3 { continue; } // Minimal check
-
-        let title = record.get(0).unwrap_or("Imported Entry").to_string();
-        let username = record.get(1).map(|s| if s.is_empty() { None } else { Some(s.to_string()) }).unwrap_or(None);
+        let record = match result {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        if record.len() < 3 { continue; }
+        let title = record.get(0).unwrap_or("").trim().to_string();
+        if title.is_empty() { continue; }
         let password_clear = record.get(2).unwrap_or("").to_string();
-        let notes_clear = record.get(3).map(|s| if s.is_empty() { None } else { Some(s.to_string()) }).unwrap_or(None);
-        let totp_secret_clear = record.get(4).map(|s| if s.is_empty() { None } else { Some(s.to_string()) }).unwrap_or(None);
-        let url = record.get(5).map(|s| if s.is_empty() { None } else { Some(s.to_string()) }).unwrap_or(None);
-        let category = record.get(6).map(|s| if s.is_empty() { None } else { Some(s.to_string()) }).unwrap_or(None);
+        if password_clear.is_empty() { continue; }
+
+        let username = record.get(1).and_then(|s| opt_string(s));
+        let notes_clear = record.get(3).and_then(|s| opt_string(s));
+        let totp_secret_clear = record.get(4).and_then(|s| opt_string(s));
+        let url = record.get(5).and_then(|s| opt_string(s));
+        let category = record.get(6).and_then(|s| opt_string(s));
 
         let encrypted_password = encryption::encrypt(&password_clear, &key)?;
         let encrypted_notes = match notes_clear {
