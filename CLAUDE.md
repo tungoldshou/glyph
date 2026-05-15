@@ -258,10 +258,11 @@ fn test_encrypt_decrypt() {
 ## 容易踩的坑
 
 - 前端有类似 `password.ts` 这样的工具用于 **生成** 密码，但是 **只有 Rust 端能接触加密密钥**。不要把加密逻辑挪到 JS 里。
-- **剪贴板自动清除**：复制敏感数据后 30 秒自动清空剪贴板。新增任何复制动作时要复用现有 helper，保持计时一致。
+- **剪贴板自动清除**：用户可在 Settings 选 10s/30s/60s/2min/Never；store 字段是 `clipboardClearDuration` (ms)，0 = Never。新增任何复制动作要读这个值并 `> 0` 才计时清空，不要硬编码秒数。
 - **认证状态检查**：在敏感操作前要检查 `state.key.lock().unwrap().is_none()`。
 - **软删除**：使用 `deleted_at` 列，不要真删。
 - **Tauri 命令命名**：Rust 端 `snake_case` 会映射到前端 `camelCase`。常见 bug 是 JS 那边写 `invoke("create_entry", { password_clear: ... })`，结果 Rust 端拿到 `undefined`。
+- **Tauri camelCase 转换不递归进 struct**（踩过两次了）：上一条的自动转换**只作用于命令的顶层参数名**。如果你把多个参数收敛成 `payload: SomeStruct`，前端继续传 camelCase 字段，那么 struct 里的字段名必须用 `#[serde(rename_all = "camelCase")]` 标注，否则 runtime 会报 `missing field 'foo_bar'`。`cargo check / test` 和 `tsc` 都抓不到，**只有实跑才暴露**——所以 IPC 契约一旦改，请实操一遍相关流程，别只看绿勾。参考 commit `6efa620`。
 - **Tauri 异步**：使用 SQLx 时，命令必须是 `async`。
 - **Tailwind v4**：本项目用的是 PostCSS 模式，**没有 `tailwind.config.js`**。token、主题、扫描路径都由 `postcss.config.js` 加上 `src/index.css` 里的 `@import "tailwindcss"` 决定。别去新建 config 文件，要扩展请用 CSS 的 `@theme` 块。
 - **ACL 权限**：fs 与 dialog 插件受 `src-tauri/capabilities/*.json` 的 ACL 限制。新增文件系统相关命令时要把路径加进白名单，否则会报 ACL 错误（参考 commit `668ef40` 中备份导出的修复案例）。
