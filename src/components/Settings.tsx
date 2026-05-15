@@ -360,7 +360,7 @@ export default function Settings() {
             </AnimatePresence>
 
             <div className="text-center text-xs text-muted-foreground/40 pt-8 pb-4">
-                <span className="font-mono">RustVault v0.1.0-alpha</span>
+                <span className="font-mono">Glyph v0.1.0</span>
             </div>
         </motion.div>
     );

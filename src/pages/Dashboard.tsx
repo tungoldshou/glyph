@@ -113,7 +113,12 @@ export default function Dashboard() {
         }
     }, [view, searchQuery, selectedCategory]);
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
+        try {
+            await invoke("logout");
+        } catch (e) {
+            console.error("Logout failed", e);
+        }
         setAuthenticated(false);
     };
 

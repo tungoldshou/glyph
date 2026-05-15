@@ -2,7 +2,7 @@ export const translations = {
     en: {
         login: {
             title_setup: "Create Vault",
-            title_login: "RustVault",
+            title_login: "Glyph",
             subtitle_setup: "Set a secure master password for your new vault",
             subtitle_login: "Enter your master password to unlock",
             placeholder_setup: "New Master Password",
@@ -119,7 +119,7 @@ export const translations = {
     zh: {
         login: {
             title_setup: "创建保险库",
-            title_login: "RustVault",
+            title_login: "Glyph",
             subtitle_setup: "为您的新保险库设置主密码",
             subtitle_login: "输入主密码以解锁",
             placeholder_setup: "设置新主密码",

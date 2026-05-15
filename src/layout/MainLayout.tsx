@@ -9,7 +9,7 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
         <div className="min-h-screen bg-background">
             <header className="border-b">
                 <div className="container mx-auto flex h-16 items-center justify-between px-4">
-                    <h1 className="text-xl font-bold tracking-tight">RustVault</h1>
+                    <h1 className="text-xl font-bold tracking-tight">Glyph</h1>
                     <Button variant="ghost" size="icon" onClick={() => setAuthenticated(false)}>
                         <LogOut className="h-5 w-5" />
                     </Button>

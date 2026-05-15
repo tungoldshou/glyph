@@ -46,7 +46,7 @@ export const useAppStore = create<AppState>()(
             setClipboardClearDuration: (duration) => set({ clipboardClearDuration: duration }),
         }),
         {
-            name: 'rustvault-storage',
+            name: 'glyph-storage',
             partialize: (state) => ({
                 language: state.language,
                 autoLockDuration: state.autoLockDuration,
