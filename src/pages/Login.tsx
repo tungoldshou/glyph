@@ -3,9 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { translations } from "@/lib/i18n";
 import { toast } from "sonner";
+import { checkPasswordStrength } from "@/lib/password";
+import { cn } from "@/lib/utils";
 
 interface LoginProps {
     isSetup: boolean;
@@ -14,6 +16,8 @@ interface LoginProps {
 
 export default function Login({ isSetup, onSuccess }: LoginProps) {
     const [password, setPassword] = useState("");
+    const [confirm, setConfirm] = useState("");
+    const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(false);
     const [statusMsg, setStatusMsg] = useState("");
@@ -21,9 +25,23 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
     const language = useAppStore((state) => state.language);
     const t = translations[language];
 
+    const strength = isSetup ? checkPasswordStrength(password) : 0;
+    const strengthLabels = [t.login.strength_weak, t.login.strength_fair, t.login.strength_good, t.login.strength_strong];
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!password) return;
+
+        if (isSetup) {
+            if (password.length < 8) {
+                setError(t.login.error_too_short);
+                return;
+            }
+            if (password !== confirm) {
+                setError(t.login.error_mismatch);
+                return;
+            }
+        }
 
         setLoading(true);
         setError("");
@@ -66,6 +84,8 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
         }
     };
 
+    const canSubmit = !loading && !!password && (!isSetup || (password.length >= 8 && password === confirm));
+
     return (
         <div data-tauri-drag-region className="relative flex min-h-screen w-full flex-col items-center justify-center bg-background">
             <div data-tauri-drag-region className="absolute inset-0 z-0" />
@@ -88,20 +108,31 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                 <form onSubmit={handleSubmit} className="w-full">
                     <div className="relative">
                         <Input
-                            type="password"
+                            type={showPassword ? "text" : "password"}
                             placeholder={isSetup ? t.login.placeholder_setup : t.login.placeholder_login}
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             disabled={loading}
-                            className="h-10 pr-10"
+                            className="h-10 pr-20"
                             autoFocus
                         />
+                        <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="absolute right-10 top-0.5 h-9 w-9 rounded-md text-muted-foreground hover:text-foreground"
+                            onClick={() => setShowPassword(s => !s)}
+                            tabIndex={-1}
+                            title={showPassword ? t.login.hide_password : t.login.show_password}
+                        >
+                            {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </Button>
                         <Button
                             size="icon"
                             type="submit"
                             variant="ghost"
                             className="absolute right-0.5 top-0.5 h-9 w-9 rounded-md text-muted-foreground hover:text-foreground"
-                            disabled={!password || loading}
+                            disabled={!canSubmit}
                         >
                             {loading ? (
                                 <div className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-foreground border-t-transparent" />
@@ -110,6 +141,37 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                             )}
                         </Button>
                     </div>
+
+                    {isSetup && password.length > 0 && (
+                        <div className="mt-2">
+                            <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
+                                {[0, 1, 2, 3].map((level) => {
+                                    let color = "bg-border";
+                                    if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
+                                    if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
+                                    if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
+                                    if (strength === 3) color = "bg-green-500";
+                                    return <div key={level} className={cn("flex-1 transition-colors", color)} />;
+                                })}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground mt-1.5 text-right">
+                                {strengthLabels[strength]}
+                            </div>
+                        </div>
+                    )}
+
+                    {isSetup && (
+                        <div className="relative mt-2">
+                            <Input
+                                type={showPassword ? "text" : "password"}
+                                placeholder={t.login.placeholder_setup_confirm}
+                                value={confirm}
+                                onChange={(e) => setConfirm(e.target.value)}
+                                disabled={loading}
+                                className="h-10"
+                            />
+                        </div>
+                    )}
 
                     {statusMsg && (
                         <div className="mt-3 text-[12px] text-muted-foreground text-center">
