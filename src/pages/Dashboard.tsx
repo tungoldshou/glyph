@@ -368,7 +368,7 @@ export default function Dashboard() {
                     </div>
                 </header>
 
-                <div className="flex-1 overflow-auto">
+                <div className={cn("flex-1 overflow-auto", groupedList && "scroll-pt-7")}>
                     <AnimatePresence mode="wait">
                         {(view === "list" || view === "favorites" || view === "trash") && (
                             <motion.div
