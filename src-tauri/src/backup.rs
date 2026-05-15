@@ -134,6 +134,28 @@ pub async fn restore_backup(app_handle: tauri::AppHandle, filename: String) -> R
 }
 
 #[tauri::command]
+pub async fn open_backup_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let backups_dir = get_backups_dir(&app_handle)?;
+    if !backups_dir.exists() {
+        std::fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(target_os = "linux")]
+    let cmd = "xdg-open";
+
+    std::process::Command::new(cmd)
+        .arg(&backups_dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open backup folder: {}", e))?;
+
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn delete_backup(app_handle: tauri::AppHandle, filename: String) -> Result<(), String> {
     validate_backup_filename(&filename)?;
 

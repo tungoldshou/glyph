@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
-import { Loader2, Lock, Upload, Download, Check, X, Trash2 } from "lucide-react";
+import { Loader2, Lock, Upload, Download, Check, X, Trash2, FolderOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { writeTextFile, readTextFile } from '@tauri-apps/plugin-fs';
@@ -207,7 +207,20 @@ export default function Settings() {
                     </Button>
                 </Row>
                 <div className="px-4 py-3">
-                    <div className="text-[12px] text-muted-foreground mb-2">{t.settings.backup_list}</div>
+                    <div className="flex items-center justify-between mb-2">
+                        <div className="text-[12px] text-muted-foreground">{t.settings.backup_list}</div>
+                        <button
+                            type="button"
+                            className="text-[11px] text-muted-foreground hover:text-foreground inline-flex items-center gap-1 transition-colors"
+                            onClick={async () => {
+                                try { await invoke("open_backup_dir"); }
+                                catch (e) { toast.error(String(e)); }
+                            }}
+                        >
+                            <FolderOpen className="h-3 w-3" />
+                            {t.settings.backup_show_in_finder}
+                        </button>
+                    </div>
                     {backupList.length === 0 ? (
                         <div className="text-[12px] text-muted-foreground/60 py-3 text-center">{t.settings.no_backups}</div>
                     ) : (

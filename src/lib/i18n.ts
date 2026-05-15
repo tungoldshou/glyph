@@ -120,6 +120,7 @@ export const translations = {
             backup_delete: "Delete",
             backup_delete_confirm: "Permanently delete this backup file?",
             backup_delete_success: "Backup deleted",
+            backup_show_in_finder: "Show in Finder",
             no_backups: "No backups yet",
         },
         detail: {
@@ -265,6 +266,7 @@ export const translations = {
             backup_delete: "删除",
             backup_delete_confirm: "永久删除此备份文件？",
             backup_delete_success: "备份已删除",
+            backup_show_in_finder: "在访达中显示",
             no_backups: "暂无备份",
         },
         detail: {

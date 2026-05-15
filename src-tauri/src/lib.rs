@@ -51,6 +51,7 @@ pub fn run() {
             backup::list_backups,
             backup::restore_backup,
             backup::delete_backup,
+            backup::open_backup_dir,
             rekey::needs_rekey_migration,
             rekey::migrate_to_v2_keys,
         ])
