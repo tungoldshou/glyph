@@ -51,14 +51,16 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
             <div data-tauri-drag-region className="absolute inset-0 z-0" />
 
             <main className="relative z-10 w-full max-w-[320px] flex flex-col items-center">
-                <div className="mb-10 flex flex-col items-center">
-                    <div className="h-10 w-10 rounded-md bg-foreground flex items-center justify-center mb-5">
-                        <span className="text-background text-base font-semibold tracking-tight">G</span>
+                <div className="mb-12 flex flex-col items-center">
+                    <div className="h-14 w-14 rounded-xl bg-foreground flex items-center justify-center mb-6 relative">
+                        <div className="absolute h-2 w-2 rounded-full bg-background top-3.5 left-3.5" />
+                        <div className="absolute h-2 w-2 rounded-full bg-background top-3.5 right-3.5 opacity-70" />
+                        <div className="absolute h-6 w-2 rounded-full bg-background bottom-3" />
                     </div>
-                    <h1 className="text-[17px] font-semibold tracking-tight text-foreground">
+                    <h1 className="text-[19px] font-semibold tracking-tight text-foreground">
                         {isSetup ? t.login.title_setup : t.login.title_login}
                     </h1>
-                    <p className="text-[13px] text-muted-foreground mt-1">
+                    <p className="text-[13px] text-muted-foreground mt-1.5">
                         {isSetup ? t.login.subtitle_setup : t.login.subtitle_login}
                     </p>
                 </div>

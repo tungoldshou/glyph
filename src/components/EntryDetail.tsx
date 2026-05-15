@@ -34,11 +34,27 @@ interface DetailData {
     updated_at: string;
 }
 
-function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
+function Panel({ title, children }: { title: string; children: React.ReactNode }) {
     return (
-        <div className="flex items-start gap-4 py-2.5 border-b border-border last:border-0">
-            <div className="w-24 shrink-0 pt-1.5 text-[12px] text-muted-foreground">{label}</div>
-            <div className="flex-1 min-w-0">{children}</div>
+        <div className="mb-5">
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">{title}</h3>
+            <div className="border border-border rounded-lg bg-panel overflow-hidden">
+                {children}
+            </div>
+        </div>
+    );
+}
+
+function Field({ label, children, actions }: { label: string; children: React.ReactNode; actions?: React.ReactNode }) {
+    return (
+        <div className="group flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
+            <div className="w-20 shrink-0 text-[12px] text-muted-foreground">{label}</div>
+            <div className="flex-1 min-w-0 text-[13.5px]">{children}</div>
+            {actions && (
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    {actions}
+                </div>
+            )}
         </div>
     );
 }
@@ -52,14 +68,8 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
 
     const [isEditing, setIsEditing] = useState(false);
     const [editForm, setEditForm] = useState({
-        title: "",
-        username: "",
-        password: "",
-        url: "",
-        notes: "",
-        totpSecret: "",
-        category: "login",
-        isFavorite: false
+        title: "", username: "", password: "", url: "", notes: "",
+        totpSecret: "", category: "login", isFavorite: false
     });
     const [saving, setSaving] = useState(false);
     const [showGenerator, setShowGenerator] = useState(false);
@@ -69,10 +79,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     const toggleGenerator = () => {
         if (!showGenerator && generatorBtnRef.current) {
             const rect = generatorBtnRef.current.getBoundingClientRect();
-            setGeneratorPos({
-                top: rect.bottom + 6,
-                right: window.innerWidth - rect.right,
-            });
+            setGeneratorPos({ top: rect.bottom + 6, right: window.innerWidth - rect.right });
         }
         setShowGenerator(!showGenerator);
     };
@@ -105,23 +112,17 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         }
     }, [id]);
 
-    useEffect(() => {
-        fetchDetail();
-    }, [fetchDetail]);
+    useEffect(() => { fetchDetail(); }, [fetchDetail]);
 
     useEffect(() => {
         if (!data?.totp_secret_decrypted) return;
-
         const updateTOTP = () => {
             try {
                 const secret = data.totp_secret_decrypted!.replace(/\s/g, '').toUpperCase();
                 const totp = new OTPAuth.TOTP({
-                    algorithm: 'SHA1',
-                    digits: 6,
-                    period: 30,
+                    algorithm: 'SHA1', digits: 6, period: 30,
                     secret: OTPAuth.Secret.fromBase32(secret)
                 });
-
                 setTotpCode(totp.generate());
                 const progress = ((Date.now() / 1000) % 30) / 30;
                 setTotpProgress(1 - progress);
@@ -130,7 +131,6 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 setTotpCode("INVALID");
             }
         };
-
         updateTOTP();
         const interval = setInterval(updateTOTP, 1000);
         return () => clearInterval(interval);
@@ -140,7 +140,6 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         try {
             await writeText(text);
             toast.success(t.detail.toast_copied, { duration: 1500 });
-
             setTimeout(async () => {
                 try {
                     await writeText("");
@@ -155,15 +154,10 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
 
     const handleDelete = async () => {
         try {
-            if (data?.deleted_at) {
-                await invoke("permanent_delete_entry", { id });
-            } else {
-                await invoke("delete_entry", { id });
-            }
+            if (data?.deleted_at) await invoke("permanent_delete_entry", { id });
+            else await invoke("delete_entry", { id });
             onDelete();
-        } catch (e) {
-            setError(String(e));
-        }
+        } catch (e) { setError(String(e)); }
     };
 
     const handleRestore = async () => {
@@ -171,9 +165,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
             await invoke("restore_entry", { id });
             fetchDetail();
             onDelete();
-        } catch (e) {
-            setError(String(e));
-        }
+        } catch (e) { setError(String(e)); }
     };
 
     const handleSave = async () => {
@@ -192,11 +184,8 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
             });
             setIsEditing(false);
             fetchDetail();
-        } catch (e) {
-            setError(String(e));
-        } finally {
-            setSaving(false);
-        }
+        } catch (e) { setError(String(e)); }
+        finally { setSaving(false); }
     };
 
     const toggleFavorite = async () => {
@@ -221,41 +210,41 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     return (
         <div className="h-full flex flex-col">
             {isTrash && (
-                <div className="bg-destructive/10 text-destructive text-[12px] py-1.5 text-center font-medium rounded-md mb-3">
+                <div className="bg-destructive/10 text-destructive text-[12px] py-2 px-3 text-center rounded-md mb-4 border border-destructive/20">
                     {t.detail.trash_warning}
                 </div>
             )}
 
-            <div className="flex items-center justify-between mb-5">
-                <div className="flex items-center gap-2 min-w-0">
-                    <Button variant="ghost" size="icon" onClick={onBack} className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1">
+            <div className="flex items-start justify-between mb-6 gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                    <Button variant="ghost" size="icon" onClick={onBack} className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1 shrink-0">
                         <ArrowLeft className="h-4 w-4" />
                     </Button>
 
                     {!isEditing ? (
                         <div className="flex items-center gap-2 min-w-0">
-                            <h2 className="text-[17px] font-semibold tracking-tight text-foreground truncate">{data.title}</h2>
+                            <h2 className="text-[20px] font-semibold tracking-tight text-foreground truncate">{data.title}</h2>
                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className={cn("h-6 w-6 text-muted-foreground hover:text-foreground", data.is_favorite && "text-foreground")}
+                                className={cn("h-7 w-7 text-muted-foreground hover:text-brand shrink-0", data.is_favorite && "text-brand")}
                                 onClick={toggleFavorite}
                             >
-                                <Star className={cn("h-3.5 w-3.5", data.is_favorite && "fill-current")} />
+                                <Star className={cn("h-4 w-4", data.is_favorite && "fill-current")} />
                             </Button>
                         </div>
                     ) : (
                         <Input
                             value={editForm.title}
                             onChange={e => setEditForm({ ...editForm, title: e.target.value })}
-                            className="h-8 w-72 text-[15px] font-semibold"
+                            className="h-9 w-80 text-[16px] font-semibold"
                             placeholder="Title"
                             autoFocus
                         />
                     )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                     {isEditing ? (
                         <>
                             <Button size="sm" onClick={handleSave} disabled={saving}>
@@ -270,165 +259,172 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     ) : !deleteConfirm ? (
                         <>
                             {isTrash ? (
-                                <Button variant="ghost" size="sm" onClick={handleRestore} className="text-foreground gap-1.5">
+                                <Button variant="ghost" size="sm" onClick={handleRestore} className="gap-1.5">
                                     <RotateCcw className="h-3.5 w-3.5" />
                                     {t.detail.button_restore}
                                 </Button>
                             ) : (
-                                <Button variant="ghost" size="icon" onClick={() => setIsEditing(true)} className="h-7 w-7 text-muted-foreground hover:text-foreground" title="Edit">
+                                <Button variant="ghost" size="icon" onClick={() => setIsEditing(true)} className="h-8 w-8 text-muted-foreground hover:text-foreground" title="Edit">
                                     <Edit3 className="h-3.5 w-3.5" />
                                 </Button>
                             )}
-                            <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm(true)} className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Delete">
+                            <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm(true)} className="h-8 w-8 text-muted-foreground hover:text-destructive" title="Delete">
                                 <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                         </>
                     ) : (
                         <div className="flex items-center gap-2">
                             <span className="text-[12px] text-destructive">{isTrash ? t.detail.confirm_permanent_delete : t.detail.confirm_delete}</span>
-                            <Button variant="destructive" size="sm" onClick={handleDelete} className="h-7 px-2.5 text-[12px]">{t.detail.button_delete}</Button>
-                            <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(false)} className="h-7 px-2 text-[12px]">{t.detail.button_cancel}</Button>
+                            <Button variant="destructive" size="sm" onClick={handleDelete} className="h-8 px-2.5 text-[12px]">{t.detail.button_delete}</Button>
+                            <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(false)} className="h-8 px-2 text-[12px]">{t.detail.button_cancel}</Button>
                         </div>
                     )}
                 </div>
             </div>
 
             <div className="flex-1 overflow-auto">
-                <FieldRow label={t.detail.label_username}>
-                    {isEditing ? (
-                        <Input value={editForm.username} onChange={e => setEditForm({ ...editForm, username: e.target.value })} className="h-8" placeholder="Username" />
-                    ) : (
-                        <div className="group flex items-center justify-between h-8 text-[14px]">
-                            <span className="truncate select-all">{data.username || <span className="text-muted-foreground/60">—</span>}</span>
-                            {data.username && (
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.username!)} className="h-7 w-7 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground">
-                                    <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                            )}
-                        </div>
-                    )}
-                </FieldRow>
+                <Panel title={t.detail.section_credentials || "Login"}>
+                    <Field
+                        label={t.detail.label_username}
+                        actions={!isEditing && data.username ? (
+                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.username!)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
+                                <Copy className="h-3.5 w-3.5" />
+                            </Button>
+                        ) : undefined}
+                    >
+                        {isEditing ? (
+                            <Input value={editForm.username} onChange={e => setEditForm({ ...editForm, username: e.target.value })} className="h-8" placeholder="Username" />
+                        ) : (
+                            <span className="truncate select-all block">{data.username || <span className="text-muted-foreground/60">—</span>}</span>
+                        )}
+                    </Field>
 
-                <FieldRow label={t.detail.label_password}>
-                    {isEditing ? (
-                        <div className="space-y-1.5">
-                            <div className="flex gap-1.5 relative">
-                                <Input type="text" value={editForm.password} onChange={e => setEditForm({ ...editForm, password: e.target.value })} className="h-8 font-mono" placeholder="Password" />
-                                <Button ref={generatorBtnRef} variant="outline" size="icon" className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")} onClick={toggleGenerator}>
-                                    <Wand2 className="h-3.5 w-3.5" />
-                                </Button>
-                                {showGenerator && createPortal(
-                                    <>
-                                        <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
-                                        <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
-                                            <PasswordGenerator onSelect={(pwd) => {
-                                                setEditForm({ ...editForm, password: pwd });
-                                                setShowGenerator(false);
-                                            }} />
-                                        </div>
-                                    </>,
-                                    document.body
-                                )}
-                            </div>
-                            <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
-                                {[0, 1, 2, 3].map((level) => {
-                                    const strength = checkPasswordStrength(editForm.password);
-                                    let color = "bg-border";
-                                    if (editForm.password.length > 0) {
-                                        if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
-                                        if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
-                                        if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
-                                        if (strength === 3) color = "bg-green-500";
-                                    }
-                                    return <div key={level} className={cn("flex-1 transition-colors", color)} />;
-                                })}
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="group flex items-center justify-between h-8 text-[14px]">
-                            <span className="font-mono tracking-wider truncate">{showPassword ? data.password_decrypted : "••••••••••••"}</span>
-                            <div className="flex items-center">
+                    <Field
+                        label={t.detail.label_password}
+                        actions={!isEditing ? (
+                            <>
                                 <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={() => setShowPassword(!showPassword)}>
                                     {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                                 </Button>
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.password_decrypted)} className="h-7 w-7 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground">
+                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.password_decrypted)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
                                     <Copy className="h-3.5 w-3.5" />
                                 </Button>
+                            </>
+                        ) : undefined}
+                    >
+                        {isEditing ? (
+                            <div className="space-y-1.5">
+                                <div className="flex gap-1.5 relative">
+                                    <Input type="text" value={editForm.password} onChange={e => setEditForm({ ...editForm, password: e.target.value })} className="h-8 font-mono" placeholder="Password" />
+                                    <Button ref={generatorBtnRef} variant="outline" size="icon" className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")} onClick={toggleGenerator}>
+                                        <Wand2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                    {showGenerator && createPortal(
+                                        <>
+                                            <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
+                                            <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
+                                                <PasswordGenerator onSelect={(pwd) => { setEditForm({ ...editForm, password: pwd }); setShowGenerator(false); }} />
+                                            </div>
+                                        </>,
+                                        document.body
+                                    )}
+                                </div>
+                                <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
+                                    {[0, 1, 2, 3].map((level) => {
+                                        const strength = checkPasswordStrength(editForm.password);
+                                        let color = "bg-border";
+                                        if (editForm.password.length > 0) {
+                                            if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
+                                            if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
+                                            if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
+                                            if (strength === 3) color = "bg-green-500";
+                                        }
+                                        return <div key={level} className={cn("flex-1 transition-colors", color)} />;
+                                    })}
+                                </div>
                             </div>
-                        </div>
-                    )}
-                </FieldRow>
+                        ) : (
+                            <span className="font-mono tracking-wider truncate block">{showPassword ? data.password_decrypted : "••••••••••••"}</span>
+                        )}
+                    </Field>
 
-                <FieldRow label={t.detail.label_website}>
-                    {isEditing ? (
-                        <Input value={editForm.url} onChange={e => setEditForm({ ...editForm, url: e.target.value })} className="h-8" placeholder="https://example.com" />
-                    ) : (
-                        <div className="group flex items-center justify-between h-8 text-[14px]">
-                            {data.url ? (
-                                <button className="flex items-center gap-1.5 hover:underline truncate" onClick={() => window.open(data.url, '_blank')}>
-                                    <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                    <span className="truncate">{data.url}</span>
-                                </button>
-                            ) : (
-                                <span className="text-muted-foreground/60">—</span>
-                            )}
-                            {data.url && (
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.url!)} className="h-7 w-7 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground">
-                                    <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                            )}
-                        </div>
-                    )}
-                </FieldRow>
+                    <Field
+                        label={t.detail.label_website}
+                        actions={!isEditing && data.url ? (
+                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.url!)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
+                                <Copy className="h-3.5 w-3.5" />
+                            </Button>
+                        ) : undefined}
+                    >
+                        {isEditing ? (
+                            <Input value={editForm.url} onChange={e => setEditForm({ ...editForm, url: e.target.value })} className="h-8" placeholder="https://example.com" />
+                        ) : data.url ? (
+                            <button className="flex items-center gap-1.5 hover:underline truncate w-full text-left" onClick={() => window.open(data.url, '_blank')}>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{data.url}</span>
+                            </button>
+                        ) : (
+                            <span className="text-muted-foreground/60">—</span>
+                        )}
+                    </Field>
 
-                <FieldRow label={t.detail.label_category}>
-                    {isEditing ? (
-                        <CategorySelector value={editForm.category || 'login'} onChange={(val) => setEditForm({ ...editForm, category: val })} />
-                    ) : (
-                        <div className="h-8 flex items-center text-[14px] capitalize">{data.category || 'Login'}</div>
-                    )}
-                </FieldRow>
+                    <Field label={t.detail.label_category}>
+                        {isEditing ? (
+                            <CategorySelector value={editForm.category || 'login'} onChange={(val) => setEditForm({ ...editForm, category: val })} />
+                        ) : (
+                            <span className="capitalize">{data.category || 'Login'}</span>
+                        )}
+                    </Field>
+                </Panel>
 
                 {(isEditing || data.totp_secret_decrypted) && (
-                    <FieldRow label={t.detail.label_totp}>
-                        {isEditing ? (
-                            <Input
-                                value={editForm.totpSecret}
-                                onChange={e => setEditForm({ ...editForm, totpSecret: e.target.value.replace(/\s/g, '').toUpperCase() })}
-                                placeholder={t.create.placeholder_totp}
-                                className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
-                            />
-                        ) : (
-                            <button
-                                className="group flex items-center gap-3 cursor-pointer w-full text-left"
-                                onClick={() => copyToClipboard(totpCode)}
-                            >
-                                <div className="font-mono text-[22px] font-medium tracking-[0.2em] tabular-nums flex gap-2">
-                                    <span>{totpCode.slice(0, 3)}</span>
-                                    <span>{totpCode.slice(3)}</span>
-                                </div>
-                                <div className="h-1 w-16 bg-border rounded-full overflow-hidden">
-                                    <div className="h-full bg-foreground transition-all duration-1000 ease-linear" style={{ width: `${totpProgress * 100}%` }} />
-                                </div>
-                                <Copy className="h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100" />
-                            </button>
-                        )}
-                    </FieldRow>
+                    <Panel title={t.detail.section_2fa || "Two-Factor"}>
+                        <Field
+                            label={t.detail.label_totp}
+                            actions={!isEditing && data.totp_secret_decrypted ? (
+                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(totpCode)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
+                                    <Copy className="h-3.5 w-3.5" />
+                                </Button>
+                            ) : undefined}
+                        >
+                            {isEditing ? (
+                                <Input
+                                    value={editForm.totpSecret}
+                                    onChange={e => setEditForm({ ...editForm, totpSecret: e.target.value.replace(/\s/g, '').toUpperCase() })}
+                                    placeholder={t.create.placeholder_totp}
+                                    className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
+                                />
+                            ) : (
+                                <button className="flex items-center gap-3 cursor-pointer w-full text-left" onClick={() => copyToClipboard(totpCode)}>
+                                    <div className="font-mono text-[22px] font-medium tracking-[0.18em] tabular-nums flex gap-2">
+                                        <span>{totpCode.slice(0, 3)}</span>
+                                        <span>{totpCode.slice(3)}</span>
+                                    </div>
+                                    <div className="h-1 w-20 bg-border rounded-full overflow-hidden">
+                                        <div className="h-full bg-brand transition-all duration-1000 ease-linear" style={{ width: `${totpProgress * 100}%` }} />
+                                    </div>
+                                </button>
+                            )}
+                        </Field>
+                    </Panel>
                 )}
 
-                <FieldRow label={t.detail.label_notes}>
-                    {isEditing ? (
-                        <textarea
-                            className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background resize-y min-h-[100px]"
-                            value={editForm.notes}
-                            onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
-                        />
-                    ) : (
-                        <div className="text-[13px] whitespace-pre-wrap leading-relaxed text-foreground/90 min-h-[1.5em] py-1">
-                            {data.notes_decrypted || <span className="text-muted-foreground/60">{t.detail.no_notes}</span>}
-                        </div>
-                    )}
-                </FieldRow>
+                <Panel title={t.detail.section_notes || "Notes"}>
+                    <div className="px-4 py-3">
+                        {isEditing ? (
+                            <textarea
+                                className="w-full bg-transparent text-[13.5px] focus-visible:outline-none resize-y min-h-[100px] leading-relaxed"
+                                value={editForm.notes}
+                                onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
+                                placeholder={t.detail.no_notes}
+                            />
+                        ) : (
+                            <div className="text-[13.5px] whitespace-pre-wrap leading-relaxed text-foreground/90 min-h-[1.5em]">
+                                {data.notes_decrypted || <span className="text-muted-foreground/60">{t.detail.no_notes}</span>}
+                            </div>
+                        )}
+                    </div>
+                </Panel>
             </div>
         </div>
     );

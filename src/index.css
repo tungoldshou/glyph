@@ -32,6 +32,9 @@
 
   --color-success: hsl(var(--success));
   --color-sidebar: hsl(var(--sidebar-bg));
+  --color-panel: hsl(var(--panel-bg));
+  --color-brand: hsl(var(--brand));
+  --color-brand-soft: hsl(var(--brand-soft));
 
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
@@ -59,35 +62,41 @@
   --success: 142 71% 45%;
   --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 98%;
-  --border: 240 6% 90%;
-  --input: 240 6% 90%;
-  --ring: 240 6% 10%;
+  --border: 240 6% 91%;
+  --input: 240 6% 91%;
+  --ring: 238 70% 62%;
   --radius: 0.5rem;
-  --sidebar-bg: 240 5% 97%;
+  --sidebar-bg: 240 6% 98%;
+  --panel-bg: 240 5% 98%;
+  --brand: 238 70% 62%;
+  --brand-soft: 238 75% 96%;
 }
 
 .dark {
-  --background: 240 10% 4%;
+  --background: 240 8% 6%;
   --foreground: 0 0% 95%;
-  --card: 240 10% 4%;
+  --card: 240 8% 6%;
   --card-foreground: 0 0% 95%;
-  --popover: 240 10% 4%;
+  --popover: 240 10% 9%;
   --popover-foreground: 0 0% 95%;
   --primary: 0 0% 95%;
   --primary-foreground: 240 10% 4%;
-  --secondary: 240 6% 10%;
+  --secondary: 240 6% 12%;
   --secondary-foreground: 0 0% 95%;
-  --muted: 240 6% 10%;
+  --muted: 240 6% 12%;
   --muted-foreground: 240 5% 60%;
-  --accent: 240 6% 12%;
+  --accent: 240 6% 14%;
   --accent-foreground: 0 0% 95%;
   --success: 142 76% 40%;
-  --destructive: 0 62% 45%;
+  --destructive: 0 62% 50%;
   --destructive-foreground: 0 0% 95%;
-  --border: 240 5% 14%;
-  --input: 240 5% 14%;
-  --ring: 0 0% 95%;
-  --sidebar-bg: 240 8% 6%;
+  --border: 240 5% 16%;
+  --input: 240 5% 18%;
+  --ring: 238 65% 65%;
+  --sidebar-bg: 240 10% 4%;
+  --panel-bg: 240 7% 9%;
+  --brand: 238 65% 65%;
+  --brand-soft: 238 40% 16%;
 }
 
 @layer base {
@@ -110,30 +119,16 @@
     outline-offset: 2px;
   }
 
-  /* Quiet scrollbars */
-  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 5px;
+  }
+  *:hover::-webkit-scrollbar-thumb {
     background: hsl(var(--border));
-    border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
     background: hsl(var(--muted-foreground) / 0.4);
-  }
-}
-
-@layer utilities {
-  .row-divider > * + * {
-    border-top: 1px solid hsl(var(--border));
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-    }
   }
 }

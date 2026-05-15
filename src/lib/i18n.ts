@@ -113,7 +113,10 @@ export const translations = {
             button_cancel: "Cancel",
             toast_copied: "Copied to clipboard",
             toast_clipboard_cleared: "Clipboard cleared for security",
-            trash_warning: "This item is in Trash"
+            trash_warning: "This item is in Trash",
+            section_credentials: "Login",
+            section_2fa: "Two-Factor",
+            section_notes: "Notes"
         }
     },
     zh: {
@@ -230,7 +233,10 @@ export const translations = {
             button_cancel: "取消",
             toast_copied: "已复制到剪贴板",
             toast_clipboard_cleared: "为安全起见，剪贴板已清空",
-            trash_warning: "此项目在回收站中"
+            trash_warning: "此项目在回收站中",
+            section_credentials: "登录信息",
+            section_2fa: "两步验证",
+            section_notes: "备注"
         }
     }
 };

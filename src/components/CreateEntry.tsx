@@ -16,10 +16,21 @@ interface CreateEntryProps {
     onSuccess: () => void;
 }
 
-function FieldRow({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) {
+function Panel({ title, children }: { title: string; children: React.ReactNode }) {
     return (
-        <div className="flex items-start gap-4 py-2.5 border-b border-border last:border-0">
-            <div className="w-24 shrink-0 pt-1.5 text-[12px] text-muted-foreground">
+        <div className="mb-5">
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">{title}</h3>
+            <div className="border border-border rounded-lg bg-panel overflow-hidden">
+                {children}
+            </div>
+        </div>
+    );
+}
+
+function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) {
+    return (
+        <div className="flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
+            <div className="w-20 shrink-0 text-[12px] text-muted-foreground">
                 {label}{required && <span className="text-destructive ml-0.5">*</span>}
             </div>
             <div className="flex-1 min-w-0">{children}</div>
@@ -44,10 +55,7 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
     const toggleGenerator = () => {
         if (!showGenerator && generatorBtnRef.current) {
             const rect = generatorBtnRef.current.getBoundingClientRect();
-            setGeneratorPos({
-                top: rect.bottom + 6,
-                right: window.innerWidth - rect.right,
-            });
+            setGeneratorPos({ top: rect.bottom + 6, right: window.innerWidth - rect.right });
         }
         setShowGenerator(!showGenerator);
     };
@@ -59,7 +67,6 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
         e.preventDefault();
         setLoading(true);
         setError("");
-
         try {
             await invoke("create_entry", {
                 title,
@@ -81,12 +88,12 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
 
     return (
         <div className="h-full flex flex-col">
-            <div className="flex items-center justify-between mb-5">
-                <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between mb-6">
+                <div className="flex items-center gap-2.5">
                     <Button variant="ghost" size="icon" onClick={onBack} className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1">
                         <ArrowLeft className="h-4 w-4" />
                     </Button>
-                    <h2 className="text-[17px] font-semibold tracking-tight">{t.dashboard.header_new}</h2>
+                    <h2 className="text-[20px] font-semibold tracking-tight">{t.dashboard.header_new}</h2>
                 </div>
                 <Button size="sm" onClick={handleSubmit} disabled={loading || !title}>
                     {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
@@ -95,108 +102,91 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
             </div>
 
             <div className="flex-1 overflow-auto">
-                <FieldRow label={t.create.label_title} required>
-                    <Input
-                        value={title}
-                        onChange={e => setTitle(e.target.value)}
-                        placeholder={t.create.placeholder_title}
-                        required
-                        className="h-8 text-[14px] font-medium"
-                        autoFocus
-                    />
-                </FieldRow>
-
-                <FieldRow label={t.create.label_username}>
-                    <Input
-                        value={username}
-                        onChange={e => setUsername(e.target.value)}
-                        placeholder={t.create.placeholder_username}
-                        className="h-8"
-                    />
-                </FieldRow>
-
-                <FieldRow label={t.create.label_password}>
-                    <div className="space-y-1.5">
-                        <div className="flex gap-1.5 relative">
-                            <Input
-                                type="text"
-                                value={password}
-                                onChange={e => setPassword(e.target.value)}
-                                placeholder="••••••••"
-                                className="h-8 font-mono"
-                            />
-                            <Button
-                                ref={generatorBtnRef}
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")}
-                                onClick={toggleGenerator}
-                            >
-                                <Wand2 className="h-3.5 w-3.5" />
-                            </Button>
-                            {showGenerator && createPortal(
-                                <>
-                                    <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
-                                    <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
-                                        <PasswordGenerator onSelect={(pwd) => {
-                                            setPassword(pwd);
-                                            setShowGenerator(false);
-                                        }} />
-                                    </div>
-                                </>,
-                                document.body
-                            )}
+                <Panel title={t.detail.section_credentials}>
+                    <Field label={t.create.label_title} required>
+                        <Input
+                            value={title}
+                            onChange={e => setTitle(e.target.value)}
+                            placeholder={t.create.placeholder_title}
+                            required
+                            className="h-8 text-[14px] font-medium"
+                            autoFocus
+                        />
+                    </Field>
+                    <Field label={t.create.label_username}>
+                        <Input value={username} onChange={e => setUsername(e.target.value)} placeholder={t.create.placeholder_username} className="h-8" />
+                    </Field>
+                    <Field label={t.create.label_password}>
+                        <div className="space-y-1.5">
+                            <div className="flex gap-1.5 relative">
+                                <Input type="text" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" className="h-8 font-mono" />
+                                <Button
+                                    ref={generatorBtnRef}
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")}
+                                    onClick={toggleGenerator}
+                                >
+                                    <Wand2 className="h-3.5 w-3.5" />
+                                </Button>
+                                {showGenerator && createPortal(
+                                    <>
+                                        <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
+                                        <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
+                                            <PasswordGenerator onSelect={(pwd) => { setPassword(pwd); setShowGenerator(false); }} />
+                                        </div>
+                                    </>,
+                                    document.body
+                                )}
+                            </div>
+                            <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
+                                {[0, 1, 2, 3].map((level) => {
+                                    const strength = checkPasswordStrength(password);
+                                    let color = "bg-border";
+                                    if (password.length > 0) {
+                                        if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
+                                        if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
+                                        if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
+                                        if (strength === 3) color = "bg-green-500";
+                                    }
+                                    return <div key={level} className={cn("flex-1 transition-colors", color)} />;
+                                })}
+                            </div>
                         </div>
-                        <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
-                            {[0, 1, 2, 3].map((level) => {
-                                const strength = checkPasswordStrength(password);
-                                let color = "bg-border";
-                                if (password.length > 0) {
-                                    if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
-                                    if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
-                                    if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
-                                    if (strength === 3) color = "bg-green-500";
-                                }
-                                return <div key={level} className={cn("flex-1 transition-colors", color)} />;
-                            })}
-                        </div>
+                    </Field>
+                    <Field label={t.create.label_website}>
+                        <Input value={url} onChange={e => setUrl(e.target.value)} placeholder={t.create.placeholder_website} className="h-8" />
+                    </Field>
+                    <Field label={t.create.label_category}>
+                        <CategorySelector value={category} onChange={setCategory} />
+                    </Field>
+                </Panel>
+
+                <Panel title={t.detail.section_2fa}>
+                    <Field label={t.create.label_totp}>
+                        <Input
+                            value={totpSecret}
+                            onChange={e => setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())}
+                            placeholder={t.create.placeholder_totp}
+                            className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
+                        />
+                    </Field>
+                </Panel>
+
+                <Panel title={t.detail.section_notes}>
+                    <div className="px-4 py-3">
+                        <textarea
+                            className="w-full bg-transparent text-[13.5px] focus-visible:outline-none resize-y min-h-[100px] leading-relaxed"
+                            value={notes}
+                            onChange={e => setNotes(e.target.value)}
+                            placeholder={t.create.placeholder_notes}
+                        />
                     </div>
-                </FieldRow>
-
-                <FieldRow label={t.create.label_website}>
-                    <Input
-                        value={url}
-                        onChange={e => setUrl(e.target.value)}
-                        placeholder={t.create.placeholder_website}
-                        className="h-8"
-                    />
-                </FieldRow>
-
-                <FieldRow label={t.create.label_category}>
-                    <CategorySelector value={category} onChange={setCategory} />
-                </FieldRow>
-
-                <FieldRow label={t.create.label_totp}>
-                    <Input
-                        value={totpSecret}
-                        onChange={e => setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())}
-                        placeholder={t.create.placeholder_totp}
-                        className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
-                    />
-                </FieldRow>
-
-                <FieldRow label={t.create.label_notes}>
-                    <textarea
-                        className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background resize-y min-h-[100px]"
-                        value={notes}
-                        onChange={e => setNotes(e.target.value)}
-                        placeholder={t.create.placeholder_notes}
-                    />
-                </FieldRow>
+                </Panel>
 
                 {error && (
-                    <div className="mt-4 p-3 bg-destructive/10 text-destructive rounded-md text-[13px]">
+                    <div className="mt-4 p-3 bg-destructive/10 text-destructive rounded-md text-[13px] border border-destructive/20">
                         {error}
                     </div>
                 )}
