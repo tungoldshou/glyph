@@ -66,10 +66,14 @@
   --input: 240 6% 91%;
   --ring: 238 70% 62%;
   --radius: 0.5rem;
-  --sidebar-bg: 240 6% 98%;
+  --sidebar-bg: 240 7% 97%;
   --panel-bg: 240 5% 98%;
   --brand: 238 70% 62%;
   --brand-soft: 238 75% 96%;
+  --avatar-bg-s: 70%;
+  --avatar-bg-l: 92%;
+  --avatar-fg-s: 75%;
+  --avatar-fg-l: 38%;
 }
 
 .dark {
@@ -93,10 +97,14 @@
   --border: 240 5% 16%;
   --input: 240 5% 18%;
   --ring: 238 65% 65%;
-  --sidebar-bg: 240 10% 4%;
+  --sidebar-bg: 240 10% 8%;
   --panel-bg: 240 7% 9%;
   --brand: 238 65% 65%;
   --brand-soft: 238 40% 16%;
+  --avatar-bg-s: 40%;
+  --avatar-bg-l: 22%;
+  --avatar-fg-s: 65%;
+  --avatar-fg-l: 72%;
 }
 
 @layer base {
