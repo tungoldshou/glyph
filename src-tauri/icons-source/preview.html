@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Glyph Icon Concepts</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif;
+    background: linear-gradient(180deg, #f4f4f5 0%, #e8e8eb 100%);
+    color: #111;
+    padding: 48px 32px 96px;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
+  .hint { color: #666; font-size: 13px; margin-bottom: 40px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 32px;
+    max-width: 1400px;
+  }
+  .card {
+    background: #fff;
+    border: 1px solid #e3e3e6;
+    border-radius: 16px;
+    padding: 28px;
+    text-align: center;
+  }
+  .card.dark {
+    background: #1a1b20;
+    border-color: #2a2c33;
+    color: #f4f4f5;
+  }
+  .name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 4px; }
+  .desc { font-size: 12px; color: #777; margin-bottom: 22px; }
+  .card.dark .desc { color: #9a9ba1; }
+  .sizes {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 24px;
+    margin-top: 12px;
+  }
+  .sizes img { display: block; }
+  .label { font-size: 10px; color: #999; margin-top: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .legend {
+    margin-top: 56px;
+    font-size: 12px;
+    color: #555;
+    text-align: center;
+  }
+  kbd {
+    display: inline-block;
+    background: #fff;
+    border: 1px solid #d0d0d4;
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-family: ui-monospace, "SF Mono", monospace;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+  <h1>Glyph — 4 个图标候选</h1>
+  <p class="hint">每张卡片同时展示在浅色 / 深色背景上。看大图(dock 视角)、中图(列表视角)、小图(状态栏视角)。</p>
+
+  <div class="grid">
+
+    <div class="card">
+      <div class="name">A · Three-Point</div>
+      <div class="desc">两点 + 一竖。最像 Glyph 名字本身——一个抽象的"字符"。和登录页 logo 一脉相承。</div>
+      <div class="sizes">
+        <div><img src="A-points.svg" width="192" height="192" alt="A"/><div class="label">192</div></div>
+        <div><img src="A-points.svg" width="96" height="96" alt="A"/><div class="label">96</div></div>
+        <div><img src="A-points.svg" width="48" height="48" alt="A"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card dark">
+      <div class="name">A · Three-Point</div>
+      <div class="desc" style="opacity:.7;">两点 + 一竖。最像 Glyph 名字本身——一个抽象的"字符"。和登录页 logo 一脉相承。</div>
+      <div class="sizes">
+        <div><img src="A-points.svg" width="192" height="192" alt="A"/><div class="label">192</div></div>
+        <div><img src="A-points.svg" width="96" height="96" alt="A"/><div class="label">96</div></div>
+        <div><img src="A-points.svg" width="48" height="48" alt="A"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="name">B · Aperture</div>
+      <div class="desc">菱形外框 + 中间一道竖缝。像保险箱/锁孔的抽象，几何张力强。</div>
+      <div class="sizes">
+        <div><img src="B-aperture.svg" width="192" height="192" alt="B"/><div class="label">192</div></div>
+        <div><img src="B-aperture.svg" width="96" height="96" alt="B"/><div class="label">96</div></div>
+        <div><img src="B-aperture.svg" width="48" height="48" alt="B"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card dark">
+      <div class="name">B · Aperture</div>
+      <div class="desc" style="opacity:.7;">菱形外框 + 中间一道竖缝。像保险箱/锁孔的抽象，几何张力强。</div>
+      <div class="sizes">
+        <div><img src="B-aperture.svg" width="192" height="192" alt="B"/><div class="label">192</div></div>
+        <div><img src="B-aperture.svg" width="96" height="96" alt="B"/><div class="label">96</div></div>
+        <div><img src="B-aperture.svg" width="48" height="48" alt="B"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="name">C · Stacked</div>
+      <div class="desc">三道递减长度的横条。像 "三" 字，也像信号 / 列表 / 节奏，沉稳、东方感。</div>
+      <div class="sizes">
+        <div><img src="C-stacked.svg" width="192" height="192" alt="C"/><div class="label">192</div></div>
+        <div><img src="C-stacked.svg" width="96" height="96" alt="C"/><div class="label">96</div></div>
+        <div><img src="C-stacked.svg" width="48" height="48" alt="C"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card dark">
+      <div class="name">C · Stacked</div>
+      <div class="desc" style="opacity:.7;">三道递减长度的横条。像 "三" 字，也像信号 / 列表 / 节奏，沉稳、东方感。</div>
+      <div class="sizes">
+        <div><img src="C-stacked.svg" width="192" height="192" alt="C"/><div class="label">192</div></div>
+        <div><img src="C-stacked.svg" width="96" height="96" alt="C"/><div class="label">96</div></div>
+        <div><img src="C-stacked.svg" width="48" height="48" alt="C"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="name">D · Monogram G</div>
+      <div class="desc">几何化字母 G。品牌识别最强，但偏字标，会比抽象方向少一点设计味。</div>
+      <div class="sizes">
+        <div><img src="D-monogram.svg" width="192" height="192" alt="D"/><div class="label">192</div></div>
+        <div><img src="D-monogram.svg" width="96" height="96" alt="D"/><div class="label">96</div></div>
+        <div><img src="D-monogram.svg" width="48" height="48" alt="D"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+    <div class="card dark">
+      <div class="name">D · Monogram G</div>
+      <div class="desc" style="opacity:.7;">几何化字母 G。品牌识别最强，但偏字标，会比抽象方向少一点设计味。</div>
+      <div class="sizes">
+        <div><img src="D-monogram.svg" width="192" height="192" alt="D"/><div class="label">192</div></div>
+        <div><img src="D-monogram.svg" width="96" height="96" alt="D"/><div class="label">96</div></div>
+        <div><img src="D-monogram.svg" width="48" height="48" alt="D"/><div class="label">48</div></div>
+      </div>
+    </div>
+
+  </div>
+
+  <p class="legend">挑一个告诉我代号（A / B / C / D），或者让我重新出方向。</p>
+</body>
+</html>
