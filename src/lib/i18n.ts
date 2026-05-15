@@ -107,6 +107,9 @@ export const translations = {
             backup_restore: "Restore",
             backup_restore_confirm: "Restore this backup? Current data will be backed up first.",
             backup_restore_success: "Backup restored successfully! Please restart the app.",
+            backup_delete: "Delete",
+            backup_delete_confirm: "Permanently delete this backup file?",
+            backup_delete_success: "Backup deleted",
             no_backups: "No backups yet",
         },
         detail: {
@@ -239,6 +242,9 @@ export const translations = {
             backup_restore: "恢复",
             backup_restore_confirm: "确认恢复此备份？当前数据将会先备份。",
             backup_restore_success: "备份恢复成功！请重启应用。",
+            backup_delete: "删除",
+            backup_delete_confirm: "永久删除此备份文件？",
+            backup_delete_success: "备份已删除",
             no_backups: "暂无备份",
         },
         detail: {

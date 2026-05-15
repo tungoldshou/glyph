@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../store";
 import { translations } from "@/lib/i18n";
-import { Loader2, Lock, Upload, Download, Check, X } from "lucide-react";
+import { Loader2, Lock, Upload, Download, Check, X, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { writeTextFile, readTextFile } from '@tauri-apps/plugin-fs';
@@ -218,23 +218,45 @@ export default function Settings() {
                                         <div className="text-[12px] font-mono truncate text-foreground">{backup.filename}</div>
                                         <div className="text-[11px] text-muted-foreground">{backup.modified} · {(backup.size / 1024).toFixed(1)} KB</div>
                                     </div>
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-6 px-2 text-[11px] opacity-0 group-hover:opacity-100 transition-opacity"
-                                        onClick={async () => {
-                                            if (confirm(t.settings.backup_restore_confirm)) {
-                                                try {
-                                                    await invoke("restore_backup", { filename: backup.filename });
-                                                    toast.success(t.settings.backup_restore_success);
-                                                } catch (e) {
-                                                    toast.error(String(e));
+                                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            className="h-6 px-2 text-[11px]"
+                                            onClick={async () => {
+                                                if (confirm(t.settings.backup_restore_confirm)) {
+                                                    try {
+                                                        await invoke("restore_backup", { filename: backup.filename });
+                                                        toast.success(t.settings.backup_restore_success);
+                                                    } catch (e) {
+                                                        toast.error(String(e));
+                                                    }
                                                 }
-                                            }
-                                        }}
-                                    >
-                                        {t.settings.backup_restore}
-                                    </Button>
+                                            }}
+                                        >
+                                            {t.settings.backup_restore}
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                                            title={t.settings.backup_delete}
+                                            onClick={async () => {
+                                                if (confirm(t.settings.backup_delete_confirm)) {
+                                                    try {
+                                                        await invoke("delete_backup", { filename: backup.filename });
+                                                        toast.success(t.settings.backup_delete_success);
+                                                        const list = await invoke<BackupInfo[]>("list_backups");
+                                                        setBackupList(list);
+                                                    } catch (e) {
+                                                        toast.error(String(e));
+                                                    }
+                                                }
+                                            }}
+                                        >
+                                            <Trash2 className="h-3 w-3" />
+                                        </Button>
+                                    </div>
                                 </div>
                             ))}
                         </div>

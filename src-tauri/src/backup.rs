@@ -133,6 +133,29 @@ pub async fn restore_backup(app_handle: tauri::AppHandle, filename: String) -> R
     Ok(())
 }
 
+#[tauri::command]
+pub async fn delete_backup(app_handle: tauri::AppHandle, filename: String) -> Result<(), String> {
+    validate_backup_filename(&filename)?;
+
+    let backups_dir = get_backups_dir(&app_handle)?;
+    let backup_path = backups_dir.join(&filename);
+
+    let canonical_backup = backup_path.canonicalize().map_err(|e| e.to_string())?;
+    let canonical_dir = backups_dir.canonicalize().map_err(|e| e.to_string())?;
+    if !canonical_backup.starts_with(&canonical_dir) {
+        return Err("Invalid backup filename".into());
+    }
+
+    if !backup_path.exists() {
+        return Err("Backup file not found".into());
+    }
+
+    fs::remove_file(&backup_path)
+        .map_err(|e| format!("Failed to delete backup: {}", e))?;
+
+    Ok(())
+}
+
 fn cleanup_old_backups(backups_dir: &PathBuf, keep_count: usize) -> Result<(), String> {
     let mut backup_files: Vec<PathBuf> = Vec::new();
 
