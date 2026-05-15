@@ -232,7 +232,7 @@ export default function Dashboard() {
             </aside>
 
             <div className="flex-1 flex flex-col bg-background relative overflow-hidden">
-                <header className="h-12 border-b border-border flex items-center justify-between px-5 shrink-0">
+                <header className="relative h-12 border-b border-border flex items-center justify-between px-5 shrink-0">
                     <div data-tauri-drag-region className="absolute inset-0 z-0" />
 
                     <div className="flex items-baseline gap-2 relative z-10 pointer-events-none">
