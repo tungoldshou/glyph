@@ -17,16 +17,33 @@ dist-ssr
 !.vscode/extensions.json
 .idea
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
+*~
+
+# Per-developer agent / skill config (machine-local, not project source)
+.claude/
+.cursor/
+.aider*
+
+# Python bytecode (skill scripts may produce these)
+__pycache__/
+*.pyc
+*.pyo
 
 # Tauri / Rust
 src-tauri/target/
 src-tauri/gen/
 *.bundle
+
+# Build artifacts that should never land in the repo
+*.app/
+*.dmg
+*.pkg
 
 # Database (user data)
 *.db
