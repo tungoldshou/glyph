@@ -33,6 +33,7 @@ pub struct VaultEntryDetail {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntryInput {
     pub title: String,
     pub username: Option<String>,
