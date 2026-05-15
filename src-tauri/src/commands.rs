@@ -57,7 +57,7 @@ pub async fn register_user(
     }
 
     let hash = encryption::hash_password(&password)?;
-    let key_salt = uuid::Uuid::new_v4().to_string(); // Stable salt for key derivation
+    let key_salt = encryption::generate_salt_v2();
 
     let id = uuid::Uuid::new_v4().to_string();
     
@@ -598,8 +598,8 @@ pub async fn change_master_password(
 
     // 3. Derive keys
     let old_key = encryption::derive_key(&old_password, &current_salt)?;
-    
-    let new_salt = uuid::Uuid::new_v4().to_string();
+
+    let new_salt = encryption::generate_salt_v2();
     let new_key = encryption::derive_key(&new_password, &new_salt)?;
     let new_hash = encryption::hash_password(&new_password)?;
 

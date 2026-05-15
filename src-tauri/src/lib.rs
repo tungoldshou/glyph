@@ -6,6 +6,7 @@ mod database;
 mod encryption;
 #[cfg(test)]
 mod encryption_tests;
+mod rekey;
 mod state;
 use database::DbState;
 use state::AppState;
@@ -49,6 +50,8 @@ pub fn run() {
             backup::create_backup,
             backup::list_backups,
             backup::restore_backup,
+            rekey::needs_rekey_migration,
+            rekey::migrate_to_v2_keys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ArrowRight } from "lucide-react";
 import { translations } from "@/lib/i18n";
+import { toast } from "sonner";
 
 interface LoginProps {
     isSetup: boolean;
@@ -15,6 +16,7 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
     const [password, setPassword] = useState("");
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(false);
+    const [statusMsg, setStatusMsg] = useState("");
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const language = useAppStore((state) => state.language);
     const t = translations[language];
@@ -25,24 +27,42 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
 
         setLoading(true);
         setError("");
+        setStatusMsg("");
 
         try {
             if (isSetup) {
                 await invoke("register_user", { password });
                 onSuccess();
-            } else {
-                const success = await invoke("login", { password });
-                if (success) {
-                    setAuthenticated(true);
-                    onSuccess();
-                } else {
-                    setError(t.login.error_password);
-                }
+                return;
             }
+
+            const success = await invoke("login", { password });
+            if (!success) {
+                setError(t.login.error_password);
+                return;
+            }
+
+            // One-time KDF upgrade for legacy vaults (UUID salt → v2 salt + strong Argon2).
+            try {
+                const needs = await invoke<boolean>("needs_rekey_migration");
+                if (needs) {
+                    setStatusMsg(t.login.upgrading_vault);
+                    const backupPath = await invoke<string>("migrate_to_v2_keys", { password });
+                    toast.success(t.login.upgraded_vault.replace("{path}", backupPath), { duration: 7000 });
+                }
+            } catch (mErr) {
+                console.error("Rekey migration failed", mErr);
+                toast.error(t.login.upgrade_failed + " (" + String(mErr) + ")", { duration: 6000 });
+                // Continue — the original vault is untouched and login already succeeded.
+            }
+
+            setAuthenticated(true);
+            onSuccess();
         } catch (err) {
             setError(String(err));
         } finally {
             setLoading(false);
+            setStatusMsg("");
         }
     };
 
@@ -90,6 +110,12 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                             )}
                         </Button>
                     </div>
+
+                    {statusMsg && (
+                        <div className="mt-3 text-[12px] text-muted-foreground text-center">
+                            {statusMsg}
+                        </div>
+                    )}
 
                     {error && (
                         <div className="mt-3 text-[13px] text-destructive text-center">

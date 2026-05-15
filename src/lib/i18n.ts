@@ -8,7 +8,10 @@ export const translations = {
             placeholder_setup: "New Master Password",
             placeholder_login: "Password",
             footer: "Protected by Argon2 & ChaCha20Poly1305",
-            error_password: "Incorrect password"
+            error_password: "Incorrect password",
+            upgrading_vault: "Upgrading vault security…",
+            upgraded_vault: "Vault security upgraded. Backup saved to {path}",
+            upgrade_failed: "Vault upgrade failed (data is safe). Will retry on next login."
         },
         common: {
             back: "Back",
@@ -128,7 +131,10 @@ export const translations = {
             placeholder_setup: "设置新主密码",
             placeholder_login: "请输入密码",
             footer: "由 Argon2 & ChaCha20Poly1305 强力保护",
-            error_password: "密码错误"
+            error_password: "密码错误",
+            upgrading_vault: "正在升级金库加密…",
+            upgraded_vault: "金库加密已升级。备份位置：{path}",
+            upgrade_failed: "金库升级失败（数据未受影响），下次登录会再次尝试。"
         },
         common: {
             back: "返回",
