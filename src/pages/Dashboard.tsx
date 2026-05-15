@@ -4,7 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useAppStore, VaultEntry } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Plus, Search, Settings as SettingsIcon, LogOut, User, Key, Copy, Smartphone, Star, Trash2, Inbox } from "lucide-react";
+import { Plus, Search, Settings as SettingsIcon, LogOut, User, Key, Copy, Smartphone, Star, Trash2, Inbox, ArrowDownAZ, Clock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { translations } from "@/lib/i18n";
@@ -24,6 +24,8 @@ export default function Dashboard() {
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const language = useAppStore((state) => state.language);
     const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
+    const sortMode = useAppStore((state) => state.sortMode);
+    const setSortMode = useAppStore((state) => state.setSortMode);
 
     const [loading, setLoading] = useState(false);
     const [view, setView] = useState<ViewState>("list");
@@ -115,16 +117,17 @@ export default function Dashboard() {
         if (searchQuery) {
             const fuse = new Fuse(list, { keys: ['title', 'username', 'url'], threshold: 0.4 });
             list = fuse.search(searchQuery).map(r => r.item);
-        } else {
+        } else if (sortMode === 'alpha') {
             list = [...list].sort((a, b) =>
                 a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
             );
         }
+        // 'recent' mode: keep backend order (updated_at DESC)
         return list;
-    }, [view, allEntries, allTrash, selectedCategory, searchQuery]);
+    }, [view, allEntries, allTrash, selectedCategory, searchQuery, sortMode]);
 
     const groupedList = useMemo(() => {
-        if (searchQuery) return null;
+        if (searchQuery || sortMode !== 'alpha') return null;
         const groups: { letter: string; startIndex: number; items: VaultEntry[] }[] = [];
         let lastLetter = '';
         currentList.forEach((entry, idx) => {
@@ -140,7 +143,7 @@ export default function Dashboard() {
             groups[groups.length - 1].items.push(entry);
         });
         return groups.length > 1 ? groups : null;
-    }, [currentList, searchQuery]);
+    }, [currentList, searchQuery, sortMode]);
 
     useEffect(() => { setHighlightedIndex(0); }, [view, selectedCategory, searchQuery]);
 
@@ -341,6 +344,16 @@ export default function Dashboard() {
                     </div>
 
                     <div className="flex items-center gap-2 relative z-10">
+                        {(view === "list" || view === "favorites") && (
+                            <button
+                                type="button"
+                                onClick={() => setSortMode(sortMode === 'alpha' ? 'recent' : 'alpha')}
+                                className="h-8 w-8 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                                title={sortMode === 'alpha' ? t.dashboard.sort_alpha : t.dashboard.sort_recent}
+                            >
+                                {sortMode === 'alpha' ? <ArrowDownAZ className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                            </button>
+                        )}
                         {(view === "list" || view === "favorites" || view === "trash") && (
                             <div className="relative">
                                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60" />

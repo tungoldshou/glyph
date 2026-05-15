@@ -66,6 +66,8 @@ export default function Settings() {
     const setAutoLockDuration = useAppStore((state) => state.setAutoLockDuration);
     const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
     const setClipboardClearDuration = useAppStore((state) => state.setClipboardClearDuration);
+    const autoBackupInterval = useAppStore((state) => state.autoBackupInterval);
+    const setAutoBackupInterval = useAppStore((state) => state.setAutoBackupInterval);
     const t = translations[language];
 
     const [processing, setProcessing] = useState(false);
@@ -233,6 +235,20 @@ export default function Settings() {
             </Section>
 
             <Section title={t.settings.section_backup}>
+                <Row label={t.settings.backup_interval} hint={t.settings.backup_interval_hint}>
+                    <select
+                        className="bg-transparent border border-border rounded-md px-2 h-7 text-[12px] outline-none focus:ring-1.5 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+                        value={autoBackupInterval}
+                        onChange={(e) => setAutoBackupInterval(Number(e.target.value))}
+                    >
+                        <option value={0}>{t.settings.backup_off}</option>
+                        <option value={15 * 60 * 1000}>{t.settings.backup_15min}</option>
+                        <option value={30 * 60 * 1000}>{t.settings.backup_30min}</option>
+                        <option value={60 * 60 * 1000}>{t.settings.backup_1hour}</option>
+                        <option value={6 * 60 * 60 * 1000}>{t.settings.backup_6hour}</option>
+                        <option value={24 * 60 * 60 * 1000}>{t.settings.backup_24hour}</option>
+                    </select>
+                </Row>
                 <Row label={t.settings.backup_now}>
                     <Button variant="outline" size="sm" className="h-7 px-3 text-[12px]" onClick={handleBackupNow} disabled={processing}>
                         {processing ? <Loader2 className="h-3 w-3 animate-spin mr-1.5" /> : <Upload className="h-3 w-3 mr-1.5" />}
