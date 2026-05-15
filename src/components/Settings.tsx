@@ -46,6 +46,8 @@ export default function Settings() {
     const setLanguage = useAppStore((state) => state.setLanguage);
     const autoLockDuration = useAppStore((state) => state.autoLockDuration);
     const setAutoLockDuration = useAppStore((state) => state.setAutoLockDuration);
+    const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
+    const setClipboardClearDuration = useAppStore((state) => state.setClipboardClearDuration);
     const t = translations[language];
 
     const [processing, setProcessing] = useState(false);
@@ -163,6 +165,19 @@ export default function Settings() {
                         <option value={0}>{t.settings.lock_never}</option>
                     </select>
                 </Row>
+                <Row label={t.settings.clipboard_clear} hint={t.settings.clipboard_clear_hint}>
+                    <select
+                        className="bg-transparent border border-border rounded-md px-2 h-7 text-[12px] outline-none focus:ring-1.5 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+                        value={clipboardClearDuration}
+                        onChange={(e) => setClipboardClearDuration(Number(e.target.value))}
+                    >
+                        <option value={10 * 1000}>{t.settings.clipboard_10s}</option>
+                        <option value={30 * 1000}>{t.settings.clipboard_30s}</option>
+                        <option value={60 * 1000}>{t.settings.clipboard_60s}</option>
+                        <option value={2 * 60 * 1000}>{t.settings.clipboard_2min}</option>
+                        <option value={0}>{t.settings.clipboard_never}</option>
+                    </select>
+                </Row>
                 <Row label={t.settings.change_password}>
                     <Button variant="outline" size="sm" className="h-7 px-3 text-[12px]" onClick={() => setShowChangePassword(true)}>
                         <Lock className="h-3 w-3 mr-1.5" />
@@ -172,12 +187,12 @@ export default function Settings() {
             </Section>
 
             <Section title={t.settings.section_data}>
-                <Row label={t.settings.import_csv} hint="Restore from CSV file">
+                <Row label={t.settings.import_csv} hint={t.settings.import_csv_hint}>
                     <Button variant="outline" size="sm" className="h-7 px-3 text-[12px]" onClick={handleImport} disabled={processing}>
                         <Upload className="h-3 w-3 mr-1.5" /> Import
                     </Button>
                 </Row>
-                <Row label={t.settings.export_csv} hint="Backup to CSV file (plaintext)">
+                <Row label={t.settings.export_csv} hint={t.settings.export_csv_hint}>
                     <Button variant="outline" size="sm" className="h-7 px-3 text-[12px]" onClick={handleExport} disabled={processing}>
                         <Download className="h-3 w-3 mr-1.5" /> Export
                     </Button>

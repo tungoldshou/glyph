@@ -23,6 +23,7 @@ type ViewState = "list" | "favorites" | "trash" | "create" | "detail" | "setting
 export default function Dashboard() {
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const language = useAppStore((state) => state.language);
+    const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
 
     const [loading, setLoading] = useState(false);
     const [view, setView] = useState<ViewState>("list");
@@ -61,11 +62,16 @@ export default function Dashboard() {
         try {
             await writeText(text);
             toast.success(`${label} copied`, { duration: 1500 });
+            if (clipboardClearDuration > 0) {
+                setTimeout(async () => {
+                    try { await writeText(""); } catch { }
+                }, clipboardClearDuration);
+            }
         } catch (err) {
             console.error('Failed to copy', err);
             toast.error(`Failed to copy ${label}`);
         }
-    }, []);
+    }, [clipboardClearDuration]);
 
     const copyPasswordById = useCallback(async (id: string) => {
         try {

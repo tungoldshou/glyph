@@ -140,12 +140,14 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         try {
             await writeText(text);
             toast.success(t.detail.toast_copied, { duration: 1500 });
-            setTimeout(async () => {
-                try {
-                    await writeText("");
-                    toast.info(t.detail.toast_clipboard_cleared, { duration: 2000 });
-                } catch { }
-            }, clipboardClearDuration);
+            if (clipboardClearDuration > 0) {
+                setTimeout(async () => {
+                    try {
+                        await writeText("");
+                        toast.info(t.detail.toast_clipboard_cleared, { duration: 2000 });
+                    } catch { }
+                }, clipboardClearDuration);
+            }
         } catch (err) {
             console.error('Failed to copy to clipboard', err);
             toast.error('Failed to copy');
