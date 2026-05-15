@@ -31,9 +31,8 @@ function App() {
 
    if (initialized === null) {
      return (
-       <div className="flex h-screen items-center justify-center bg-background text-foreground relative overflow-hidden">
-         <div className="absolute inset-0 bg-gradient-to-tr from-primary/10 via-transparent to-primary/5 animate-pulse pointer-events-none" />
-         <Loader2 className="h-10 w-10 animate-spin text-primary relative z-10" />
+       <div className="flex h-screen items-center justify-center bg-background text-foreground">
+         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
        </div>
      );
    }
@@ -41,10 +40,10 @@ function App() {
   return (
     <>
        <Toaster
-         position="top-center"
+         position="bottom-right"
          theme="system"
          toastOptions={{
-           className: "!bg-background/90 !backdrop-blur-xl !border-border !text-foreground !rounded-xl !shadow-lg !px-4 !py-3",
+           className: "!bg-card !border-border !text-foreground !rounded-md !px-3 !py-2 !text-[13px]",
            duration: 2000,
          }}
        />

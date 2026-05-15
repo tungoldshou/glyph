@@ -4,7 +4,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useAppStore, VaultEntry } from "../store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Plus, Search, Lock, Settings as SettingsIcon, LogOut, List as ListIcon, User, Key, Copy, Smartphone, Star, Trash2 } from "lucide-react";
+import { Plus, Search, Settings as SettingsIcon, LogOut, User, Key, Copy, Smartphone, Star, Trash2, Inbox } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { translations } from "@/lib/i18n";
@@ -37,7 +37,7 @@ export default function Dashboard() {
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
+            if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'f')) {
                 e.preventDefault();
                 searchInputRef.current?.focus();
             }
@@ -70,33 +70,18 @@ export default function Dashboard() {
                 const data = await invoke("get_trash_entries");
                 let trash = data as VaultEntry[];
                 if (searchQuery) {
-                    const fuse = new Fuse(trash, {
-                        keys: ['title', 'username', 'url'],
-                        threshold: 0.4
-                    });
-                    const result = fuse.search(searchQuery);
-                    trash = result.map(u => u.item);
+                    const fuse = new Fuse(trash, { keys: ['title', 'username', 'url'], threshold: 0.4 });
+                    trash = fuse.search(searchQuery).map(u => u.item);
                 }
                 setTrashEntries(trash);
             } else {
                 const data = await invoke("get_entries");
                 let filtered = data as VaultEntry[];
-
-                if (view === "favorites") {
-                    filtered = filtered.filter(e => e.is_favorite);
-                }
-
-                if (selectedCategory && view !== "favorites") {
-                    filtered = filtered.filter(e => e.category === selectedCategory);
-                }
-
+                if (view === "favorites") filtered = filtered.filter(e => e.is_favorite);
+                if (selectedCategory && view !== "favorites") filtered = filtered.filter(e => e.category === selectedCategory);
                 if (searchQuery) {
-                    const fuse = new Fuse(filtered, {
-                        keys: ['title', 'username', 'url'],
-                        threshold: 0.4
-                    });
-                    const result = fuse.search(searchQuery);
-                    filtered = result.map(r => r.item);
+                    const fuse = new Fuse(filtered, { keys: ['title', 'username', 'url'], threshold: 0.4 });
+                    filtered = fuse.search(searchQuery).map(r => r.item);
                 }
                 setEntries(filtered);
             }
@@ -166,8 +151,7 @@ export default function Dashboard() {
                     digits: 6,
                     period: 30
                 });
-                const token = totp.generate();
-                await copyToClipboard(token, "2FA Code");
+                await copyToClipboard(totp.generate(), "2FA Code");
             } else {
                 toast.info("No 2FA configured for this entry");
             }
@@ -178,96 +162,71 @@ export default function Dashboard() {
     };
 
     const currentList = view === "trash" ? trashEntries : entries;
+    const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+
+    const navItem = (active: boolean, danger = false) =>
+        cn(
+            "w-full justify-start h-7 rounded-md px-2 text-[13px] font-normal",
+            active
+                ? danger
+                    ? "bg-destructive/10 text-destructive font-medium"
+                    : "bg-accent text-foreground font-medium"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent/60"
+        );
 
     return (
-        <div className="flex h-screen bg-background overflow-hidden font-sans text-foreground text-sm">
-            <div className="w-64 flex-shrink-0 bg-secondary/30 backdrop-blur-2xl border-r border-border/50 flex flex-col pt-3 select-none z-20">
-                <div data-tauri-drag-region className="h-6 mb-4" />
+        <div className="flex h-screen bg-background overflow-hidden font-sans text-foreground text-[13px]">
+            <aside className="w-56 flex-shrink-0 bg-sidebar border-r border-border flex flex-col select-none">
+                <div data-tauri-drag-region className="h-9" />
 
-                <div className="flex-1 px-3 space-y-6 overflow-y-auto">
-                    <div className="space-y-1">
-                        <div className="px-3 text-[10px] font-bold text-muted-foreground/60 tracking-wider mb-2 uppercase">{t.sidebar.library}</div>
-                        <Button
-                            variant="ghost"
-                            className={cn(
-                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
-                                view === "list" && !selectedCategory ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                            )}
-                            onClick={() => { setView("list"); setSelectedCategory(null); setSelectedId(null); }}
-                        >
-                            <Lock className="mr-2.5 h-4 w-4" /> {t.sidebar.all_items}
+                <div className="flex-1 px-2 space-y-5 overflow-y-auto">
+                    <div className="space-y-0.5">
+                        <Button variant="ghost" className={navItem(view === "list" && !selectedCategory)} onClick={() => { setView("list"); setSelectedCategory(null); setSelectedId(null); }}>
+                            <Inbox className="mr-2 h-3.5 w-3.5" /> {t.sidebar.all_items}
                         </Button>
-                        <Button
-                            variant="ghost"
-                            className={cn(
-                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
-                                view === "favorites" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                            )}
-                            onClick={() => { setView("favorites"); setSelectedCategory(null); setSelectedId(null); }}
-                        >
-                            <Star className="mr-2.5 h-4 w-4" /> {t.sidebar.favorites}
+                        <Button variant="ghost" className={navItem(view === "favorites")} onClick={() => { setView("favorites"); setSelectedCategory(null); setSelectedId(null); }}>
+                            <Star className="mr-2 h-3.5 w-3.5" /> {t.sidebar.favorites}
                         </Button>
-                        <Button
-                            variant="ghost"
-                            className={cn(
-                                "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
-                                view === "trash" ? "bg-destructive/10 text-destructive" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                            )}
-                            onClick={() => { setView("trash"); setSelectedId(null); }}
-                        >
-                            <Trash2 className="mr-2.5 h-4 w-4" /> {t.sidebar.trash}
+                        <Button variant="ghost" className={navItem(view === "trash", true)} onClick={() => { setView("trash"); setSelectedId(null); }}>
+                            <Trash2 className="mr-2 h-3.5 w-3.5" /> {t.sidebar.trash}
                         </Button>
                     </div>
 
-                    <div className="space-y-1">
-                        <div className="px-3 text-[10px] font-bold text-muted-foreground/60 tracking-wider mb-2 uppercase">{t.sidebar.categories}</div>
+                    <div className="space-y-0.5">
+                        <div className="px-2 text-[11px] text-muted-foreground/70 mb-1.5">{t.sidebar.categories}</div>
                         <div className="space-y-0.5">
                             {CATEGORIES.map(cat => {
                                 const Icon = cat.icon;
                                 // @ts-ignore
                                 const label = t.create[cat.labelKey];
+                                const active = selectedCategory === cat.id && view === "list";
                                 return (
-                                    <Button
-                                        key={cat.id}
-                                        variant="ghost"
-                                        className={cn(
-                                            "w-full justify-start h-8 rounded-lg px-3 text-sm",
-                                            (selectedCategory === cat.id && view === "list") ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                                        )}
-                                        onClick={() => { setSelectedCategory(cat.id); setView("list"); setSelectedId(null); }}
-                                    >
-                                        <Icon className="mr-2.5 h-4 w-4 opacity-70" />
+                                    <Button key={cat.id} variant="ghost" className={navItem(active)} onClick={() => { setSelectedCategory(cat.id); setView("list"); setSelectedId(null); }}>
+                                        <Icon className="mr-2 h-3.5 w-3.5" />
                                         {label}
                                     </Button>
-                                )
+                                );
                             })}
                         </div>
                     </div>
                 </div>
 
-                <div className="p-3 border-t border-border/40 space-y-1 bg-secondary/10">
-                    <Button
-                        variant="ghost"
-                        className={cn(
-                            "w-full justify-start h-8 rounded-lg px-3 font-medium transition-all duration-200 text-sm",
-                            view === "settings" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
-                        )}
-                        onClick={() => { setView("settings"); setSelectedId(null); }}
-                    >
-                        <SettingsIcon className="mr-2.5 h-4 w-4" /> {t.sidebar.settings}
+                <div className="p-2 border-t border-border space-y-0.5">
+                    <Button variant="ghost" className={navItem(view === "settings")} onClick={() => { setView("settings"); setSelectedId(null); }}>
+                        <SettingsIcon className="mr-2 h-3.5 w-3.5" /> {t.sidebar.settings}
                     </Button>
-                    <Button variant="ghost" className="w-full justify-start h-8 px-3 text-sm text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all rounded-lg" onClick={handleLogout}>
-                        <LogOut className="mr-2.5 h-4 w-4" /> {t.sidebar.lock_vault}
+                    <Button variant="ghost" className={cn(navItem(false), "hover:text-destructive hover:bg-destructive/10")} onClick={handleLogout}>
+                        <LogOut className="mr-2 h-3.5 w-3.5" /> {t.sidebar.lock_vault}
                     </Button>
                 </div>
-            </div>
+            </aside>
 
-            <div className="flex-1 flex flex-col bg-background/50 relative overflow-hidden">
-                <header className="h-16 border-b border-border/40 flex items-center justify-between px-6 bg-background/80 backdrop-blur-xl sticky top-0 z-20">
+            <div className="flex-1 flex flex-col bg-background relative overflow-hidden">
+                <header className="h-12 border-b border-border flex items-center justify-between px-4 bg-background">
                     <div data-tauri-drag-region className="absolute inset-0 z-0" />
 
-                    <div className="flex items-center space-x-3 relative z-10 pointer-events-none">
-                        <h1 className="text-xl font-bold tracking-tight text-foreground/90 pointer-events-auto">
+                    <div className="flex items-center relative z-10 pointer-events-none">
+                        <h1 className="text-[15px] font-semibold tracking-tight text-foreground pointer-events-auto">
                             {view === "list" && !selectedCategory && t.dashboard.header_all}
                             {view === "list" && selectedCategory && (() => {
                                 const cat = CATEGORIES.find(c => c.id === selectedCategory);
@@ -282,102 +241,94 @@ export default function Dashboard() {
                         </h1>
                     </div>
 
-                    <div className="flex items-center space-x-3 relative z-10">
+                    <div className="flex items-center gap-2 relative z-10">
                         {(view === "list" || view === "favorites" || view === "trash") && (
-                             <div className="relative group">
-                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/70 group-focus-within:text-primary transition-colors" />
+                            <div className="relative">
+                                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60" />
                                 <Input
                                     ref={searchInputRef}
                                     placeholder={t.dashboard.search_placeholder}
-                                    className="w-64 pl-9 h-9 bg-secondary/40 border-transparent focus:bg-background rounded-lg text-sm transition-colors-smooth shadow-sm focus-visible:ring-2 focus-visible:ring-primary/20 hover:bg-secondary/60"
+                                    className="w-60 pl-8 pr-12 h-8 text-[13px]"
                                     value={searchQuery}
                                     onChange={e => setSearchQuery(e.target.value)}
                                 />
+                                <kbd className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground/50 pointer-events-none font-mono">
+                                    {isMac ? "⌘K" : "Ctrl K"}
+                                </kbd>
                             </div>
                         )}
-                         <Button
-                             size="sm"
-                             className="h-9 px-4 rounded-lg shadow-sm bg-primary text-primary-foreground hover:bg-primary/90 hover:shadow-md transition-colors-smooth text-sm font-medium"
-                             onClick={() => setView("create")}
-                             disabled={view === "create" || view === "trash"}
-                         >
-                             <Plus className="mr-1.5 h-4 w-4" /> {t.dashboard.button_new}
-                         </Button>
+                        <Button
+                            size="sm"
+                            className="h-8 px-3 text-[13px]"
+                            onClick={() => setView("create")}
+                            disabled={view === "create" || view === "trash"}
+                        >
+                            <Plus className="mr-1 h-3.5 w-3.5" /> {t.dashboard.button_new}
+                        </Button>
                     </div>
                 </header>
 
-                <div className="flex-1 overflow-auto p-6 scroll-smooth">
+                <div className="flex-1 overflow-auto">
                     <AnimatePresence mode="wait">
                         {(view === "list" || view === "favorites" || view === "trash") && (
                             <motion.div
                                 key="list"
-                                initial={{ opacity: 0, y: 10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                exit={{ opacity: 0, y: -10 }}
-                                transition={{ duration: 0.2 }}
-                                className="grid gap-2"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="row-divider"
                             >
-                                {currentList.map((entry, index) => (
-                                     <motion.div
+                                {currentList.map((entry) => (
+                                    <div
                                         key={entry.id}
-                                        initial={{ opacity: 0, y: 10 }}
-                                        animate={{ opacity: 1, y: 0 }}
-                                        transition={{ delay: index * 0.03 }}
-                                        className={cn(
-                                            "group flex items-center bg-card hover:bg-accent/40 border border-border hover:border-primary/30 rounded-xl p-3 transition-colors-smooth cursor-pointer shadow-sm hover:shadow-md",
-                                            entry.is_favorite && "bg-yellow-500/5 hover:bg-yellow-500/10 border-yellow-500/20"
-                                        )}
-                                        onClick={() => {
-                                            setSelectedId(entry.id);
-                                            setView("detail");
-                                        }}
+                                        className="group flex items-center px-5 h-14 cursor-pointer hover:bg-accent/50 transition-colors"
+                                        onClick={() => { setSelectedId(entry.id); setView("detail"); }}
                                     >
-                                        <div className="h-12 w-12 shrink-0 flex items-center justify-center rounded-xl bg-gradient-to-br from-secondary to-secondary/50 text-foreground/70 group-hover:from-primary/20 group-hover:to-primary/5 group-hover:text-primary transition-all mr-4 shadow-inner ring-1 ring-inset ring-white/10">
+                                        <div className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md bg-muted text-muted-foreground mr-3">
                                             {(() => {
                                                 const cat = CATEGORIES.find(c => c.id === (entry.category || 'login'));
                                                 const Icon = cat ? cat.icon : CATEGORIES[0].icon;
-                                                return <Icon className="h-6 w-6" />;
+                                                return <Icon className="h-3.5 w-3.5" />;
                                             })()}
                                         </div>
 
-                                        <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
-                                            <div className="flex items-center">
-                                                <h3 className="font-semibold text-base text-foreground truncate">{entry.title}</h3>
-                                                {entry.is_favorite && <Star className="h-3.5 w-3.5 text-yellow-500 fill-yellow-500 ml-2" />}
+                                        <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-[14px] font-medium text-foreground truncate">{entry.title}</span>
+                                                {entry.is_favorite && <Star className="h-3 w-3 text-foreground/60 fill-foreground/60" />}
                                             </div>
-                                            <div className="flex items-center text-sm text-muted-foreground">
-                                                <span className="truncate max-w-[150px] font-medium opacity-80">{entry.username || "—"}</span>
-                                                {entry.url && <span className="mx-2 opacity-30">•</span>}
-                                                {entry.url && <span className="truncate max-w-[200px] opacity-60 hover:opacity-100 transition-opacity">{entry.url}</span>}
+                                            <div className="text-[12px] text-muted-foreground truncate">
+                                                {entry.username || entry.url || "—"}
                                             </div>
                                         </div>
 
-                                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity pl-4">
+                                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                                             {entry.username && (
-                                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
-                                                    <User className="h-4 w-4" />
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
+                                                    <User className="h-3.5 w-3.5" />
                                                 </Button>
                                             )}
-                                            <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
-                                                <Key className="h-4 w-4" />
+                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
+                                                <Key className="h-3.5 w-3.5" />
                                             </Button>
-                                            <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
-                                                <Smartphone className="h-4 w-4" />
+                                            <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
+                                                <Smartphone className="h-3.5 w-3.5" />
                                             </Button>
                                             {entry.url && (
-                                                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-background/80 rounded-lg cursor-pointer" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
-                                                    <Copy className="h-4 w-4" />
+                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
+                                                    <Copy className="h-3.5 w-3.5" />
                                                 </Button>
                                             )}
                                         </div>
-                                    </motion.div>
+                                    </div>
                                 ))}
                                 {currentList.length === 0 && !loading && (
-                                    <div className="flex-1 flex flex-col items-center justify-center py-32 text-muted-foreground/40">
-                                        <div className="h-20 w-20 bg-secondary/50 rounded-2xl flex items-center justify-center mb-6">
-                                            {view === "trash" ? <Trash2 className="h-10 w-10" /> : <ListIcon className="h-10 w-10" />}
+                                    <div className="flex flex-col items-center justify-center py-32 text-muted-foreground">
+                                        <div className="h-10 w-10 rounded-md bg-muted flex items-center justify-center mb-3">
+                                            {view === "trash" ? <Trash2 className="h-4 w-4" /> : <Inbox className="h-4 w-4" />}
                                         </div>
-                                        <p className="text-lg font-medium">{view === "trash" ? t.dashboard.empty_trash : t.dashboard.no_items}</p>
+                                        <p className="text-[13px]">{view === "trash" ? t.dashboard.empty_trash : t.dashboard.no_items}</p>
                                     </div>
                                 )}
                             </motion.div>
@@ -386,11 +337,11 @@ export default function Dashboard() {
                         {view === "create" && (
                             <motion.div
                                 key="create"
-                                initial={{ opacity: 0, x: 20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -20 }}
-                                transition={{ duration: 0.2 }}
-                                className="max-w-3xl mx-auto"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="max-w-2xl mx-auto p-6"
                             >
                                 <CreateEntry onBack={() => setView("list")} onSuccess={() => setView("list")} />
                             </motion.div>
@@ -399,22 +350,16 @@ export default function Dashboard() {
                         {view === "detail" && selectedId && (
                             <motion.div
                                 key="detail"
-                                initial={{ opacity: 0, x: 20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -20 }}
-                                transition={{ duration: 0.2 }}
-                                className="max-w-3xl mx-auto h-full"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="max-w-2xl mx-auto p-6 h-full"
                             >
                                 <EntryDetail
                                     id={selectedId}
-                                    onBack={() => {
-                                        setSelectedId(null);
-                                        setView("list");
-                                    }}
-                                    onDelete={() => {
-                                        setSelectedId(null);
-                                        setView("list");
-                                    }}
+                                    onBack={() => { setSelectedId(null); setView("list"); }}
+                                    onDelete={() => { setSelectedId(null); setView("list"); }}
                                 />
                             </motion.div>
                         )}
@@ -422,11 +367,11 @@ export default function Dashboard() {
                         {view === "settings" && (
                             <motion.div
                                 key="settings"
-                                initial={{ opacity: 0, scale: 0.98 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.98 }}
-                                transition={{ duration: 0.2 }}
-                                className="p-4"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className="p-6"
                             >
                                 <Settings />
                             </motion.div>

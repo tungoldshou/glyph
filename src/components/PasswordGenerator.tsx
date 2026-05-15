@@ -18,13 +18,11 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
 
     const txt = {
         length: language === 'zh' ? '长度' : 'Length',
-        uppercase: language === 'zh' ? '大写 (A-Z)' : 'Uppercase',
-        lowercase: language === 'zh' ? '小写 (a-z)' : 'Lowercase',
-        numbers: language === 'zh' ? '数字 (0-9)' : 'Numbers',
-        symbols: language === 'zh' ? '符号 (!@#)' : 'Symbols',
-        generate: language === 'zh' ? '生成' : 'Generate',
+        uppercase: language === 'zh' ? '大写' : 'A-Z',
+        lowercase: language === 'zh' ? '小写' : 'a-z',
+        numbers: language === 'zh' ? '数字' : '0-9',
+        symbols: language === 'zh' ? '符号' : '#@!',
         use: language === 'zh' ? '使用此密码' : 'Use Password',
-        copied: language === 'zh' ? '已复制' : 'Copied'
     };
 
     useEffect(() => {
@@ -36,75 +34,70 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
     };
 
     return (
-        <div className={cn("p-5 bg-popover/95 backdrop-blur-2xl border border-border/50 rounded-2xl shadow-2xl w-[320px] ring-1 ring-black/5 dark:ring-white/10", className)}>
-            <div className="relative mb-6 group">
-                <div className="w-full bg-secondary/30 border border-border/50 rounded-xl p-4 pr-12 font-mono text-xl font-medium text-center break-all min-h-[60px] flex items-center justify-center shadow-inner text-foreground/90 tracking-wide">
+        <div className={cn("p-4 bg-popover border border-border rounded-md w-[300px] shadow-md", className)}>
+            <div className="relative mb-4">
+                <div className="w-full border border-border rounded-md p-3 pr-10 font-mono text-[14px] break-all min-h-[50px] flex items-center bg-muted/40 text-foreground">
                     {password}
                 </div>
                 <Button
                     variant="ghost"
                     size="icon"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 group-hover:opacity-100 transition-opacity hover:bg-background/80 rounded-lg h-9 w-9"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 h-7 w-7 text-muted-foreground hover:text-foreground"
                     onClick={handleGenerate}
                 >
-                    <RefreshCw className="h-4 w-4" />
+                    <RefreshCw className="h-3.5 w-3.5" />
                 </Button>
             </div>
 
-            <div className="space-y-5 mb-6">
-                <div className="space-y-3">
-                    <div className="flex justify-between text-xs text-muted-foreground font-bold uppercase tracking-wider">
+            <div className="space-y-3 mb-4">
+                <div>
+                    <div className="flex justify-between text-[11px] text-muted-foreground mb-1.5">
                         <span>{txt.length}</span>
-                        <span className="bg-primary/10 text-primary px-2 py-0.5 rounded-md">{options.length}</span>
+                        <span className="font-mono text-foreground">{options.length}</span>
                     </div>
-                    <div className="relative flex items-center">
-                        <input
-                            type="range"
-                            min="8"
-                            max="64"
-                            value={options.length}
-                            onChange={(e) => setOptions({ ...options, length: parseInt(e.target.value) })}
-                            className="w-full h-1.5 bg-secondary rounded-full appearance-none cursor-pointer accent-primary hover:accent-primary/90"
-                        />
-                    </div>
+                    <input
+                        type="range"
+                        min="8"
+                        max="64"
+                        value={options.length}
+                        onChange={(e) => setOptions({ ...options, length: parseInt(e.target.value) })}
+                        className="w-full h-1 bg-border rounded-full appearance-none cursor-pointer accent-foreground"
+                    />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-4 gap-1">
                     {[
-                        { key: 'uppercase', label: txt.uppercase, char: 'ABC' },
-                        { key: 'lowercase', label: txt.lowercase, char: 'abc' },
-                        { key: 'numbers', label: txt.numbers, char: '123' },
-                        { key: 'symbols', label: txt.symbols, char: '#@!' }
-                    ].map((item) => (
-                        <div
-                            key={item.key}
-                            className={cn(
-                                "flex flex-col items-center justify-center p-2.5 rounded-xl border text-xs font-medium cursor-pointer transition-all select-none relative overflow-hidden",
-                                options[item.key as keyof PasswordOptions]
-                                    ? "bg-primary/10 border-primary/20 text-primary shadow-sm"
-                                    : "bg-secondary/20 border-transparent text-muted-foreground hover:bg-secondary/40 hover:text-foreground"
-                            )}
-                            onClick={() => {
-                                const key = item.key as keyof PasswordOptions;
-                                const activeCount = Object.keys(options).filter(k => k !== 'length' && options[k as keyof PasswordOptions]).length;
-                                if (options[key] && activeCount <= 1) return;
-
-                                setOptions({ ...options, [key]: !options[key] });
-                            }}
-                        >
-                            <span className="opacity-50 text-[10px] mb-0.5 font-mono">{item.char}</span>
-                            <span>{item.label}</span>
-                            {options[item.key as keyof PasswordOptions] && (
-                                <div className="absolute top-1 right-1">
-                                    <div className="h-1.5 w-1.5 rounded-full bg-primary" />
-                                </div>
-                            )}
-                        </div>
-                    ))}
+                        { key: 'uppercase', label: txt.uppercase },
+                        { key: 'lowercase', label: txt.lowercase },
+                        { key: 'numbers', label: txt.numbers },
+                        { key: 'symbols', label: txt.symbols }
+                    ].map((item) => {
+                        const active = options[item.key as keyof PasswordOptions];
+                        return (
+                            <button
+                                key={item.key}
+                                type="button"
+                                className={cn(
+                                    "h-7 rounded-md text-[12px] font-mono border transition-colors",
+                                    active
+                                        ? "bg-foreground text-background border-foreground"
+                                        : "border-border text-muted-foreground hover:text-foreground"
+                                )}
+                                onClick={() => {
+                                    const key = item.key as keyof PasswordOptions;
+                                    const activeCount = Object.keys(options).filter(k => k !== 'length' && options[k as keyof PasswordOptions]).length;
+                                    if (options[key] && activeCount <= 1) return;
+                                    setOptions({ ...options, [key]: !options[key] });
+                                }}
+                            >
+                                {item.label}
+                            </button>
+                        );
+                    })}
                 </div>
             </div>
 
-            <Button className="w-full font-semibold h-10 rounded-xl shadow-sm hover:shadow-md transition-all" onClick={() => onSelect(password)}>
+            <Button className="w-full h-8 text-[13px]" onClick={() => onSelect(password)}>
                 {txt.use}
             </Button>
         </div>

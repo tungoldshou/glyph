@@ -20,27 +20,29 @@ export default function CategorySelector({ value, onChange, className }: Categor
     const t = translations[language];
 
     return (
-        <div className={cn("flex flex-wrap gap-2", className)}>
-            {CATEGORIES.map((cat) => {
+        <div className={cn("inline-flex border border-border rounded-md overflow-hidden", className)}>
+            {CATEGORIES.map((cat, idx) => {
                 const Icon = cat.icon;
                 const isSelected = value === cat.id;
-                // @ts-ignore - dynamic key access for simplicity in this specific constrained list
+                // @ts-ignore
                 const label = t.create[cat.labelKey];
 
                 return (
-                    <div
+                    <button
                         key={cat.id}
+                        type="button"
                         onClick={() => onChange(cat.id)}
                         className={cn(
-                            "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-all border",
+                            "flex items-center gap-1.5 px-3 h-7 text-[12px] transition-colors",
+                            idx > 0 && "border-l border-border",
                             isSelected
-                                ? "bg-primary/10 border-primary text-primary"
-                                : "bg-secondary/30 border-border text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                                ? "bg-foreground text-background"
+                                : "text-muted-foreground hover:text-foreground"
                         )}
                     >
                         <Icon className="h-3 w-3" />
                         {label}
-                    </div>
+                    </button>
                 );
             })}
         </div>
