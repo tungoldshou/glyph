@@ -291,6 +291,7 @@ export default function Dashboard() {
                             >
                                 {currentList.map((entry) => {
                                     const av = avatarFor(entry.title);
+                                    const stop = (e: React.MouseEvent) => e.stopPropagation();
                                     return (
                                         <div
                                             key={entry.id}
@@ -312,22 +313,46 @@ export default function Dashboard() {
                                                 </span>
                                             </div>
 
-                                            <div className="flex items-center gap-0 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                                            <div
+                                                className="flex items-center gap-0 shrink-0 ml-2"
+                                                onMouseDown={stop}
+                                                onPointerDown={stop}
+                                            >
                                                 {entry.username && (
-                                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyUsername(e, entry.username!)} title={t.dashboard?.copy_username || "Copy Username"}>
+                                                    <button
+                                                        type="button"
+                                                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                        onClick={(e) => handleCopyUsername(e, entry.username!)}
+                                                        title={t.dashboard?.copy_username || "Copy Username"}
+                                                    >
                                                         <User className="h-3.5 w-3.5" />
-                                                    </Button>
+                                                    </button>
                                                 )}
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyPassword(e, entry.id)} title={t.dashboard?.copy_password || "Copy Password"}>
+                                                <button
+                                                    type="button"
+                                                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                    onClick={(e) => handleCopyPassword(e, entry.id)}
+                                                    title={t.dashboard?.copy_password || "Copy Password"}
+                                                >
                                                     <Key className="h-3.5 w-3.5" />
-                                                </Button>
-                                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyTOTP(e, entry.id)} title={t.dashboard?.copy_totp || "Copy 2FA"}>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                    onClick={(e) => handleCopyTOTP(e, entry.id)}
+                                                    title={t.dashboard?.copy_totp || "Copy 2FA"}
+                                                >
                                                     <Smartphone className="h-3.5 w-3.5" />
-                                                </Button>
+                                                </button>
                                                 {entry.url && (
-                                                    <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={(e) => handleCopyURL(e, entry.url!)} title={t.dashboard?.copy_url || "Copy URL"}>
+                                                    <button
+                                                        type="button"
+                                                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                        onClick={(e) => handleCopyURL(e, entry.url!)}
+                                                        title={t.dashboard?.copy_url || "Copy URL"}
+                                                    >
                                                         <Copy className="h-3.5 w-3.5" />
-                                                    </Button>
+                                                    </button>
                                                 )}
                                             </div>
                                         </div>
