@@ -6,6 +6,7 @@ mod database;
 mod encryption;
 #[cfg(test)]
 mod encryption_tests;
+mod errors;
 mod rekey;
 mod state;
 use database::DbState;
@@ -19,15 +20,24 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(AppState {
-            key: std::sync::Mutex::new(None),
-        })
+        .manage(AppState::new())
         .setup(|app| {
             let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let pool = database::init_db(&handle).await.expect("failed to init db");
-                handle.manage(DbState { pool });
+            // Initialize the DB pool synchronously inside setup so that any IPC
+            // command fired in the first frames (e.g. `is_initialized` on the
+            // login screen) cannot race with `handle.manage(DbState { ... })`.
+            let pool = tauri::async_runtime::block_on(async {
+                database::init_db(&handle).await
+            }).expect("failed to init db");
+            handle.manage(DbState { pool });
+
+            // Warm up Argon2 self-calibration off the UI thread so the first
+            // login derive doesn't pay the bench cost.
+            std::thread::spawn(|| {
+                let (m, t) = encryption::calibrated_argon2_params();
+                eprintln!("[glyph] argon2 calibrated: m={} KiB, t={}", m, t);
             });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -35,6 +45,8 @@ pub fn run() {
             commands::register_user,
             commands::login,
             commands::logout,
+            commands::heartbeat,
+            commands::check_auto_lock,
             commands::create_entry,
             commands::get_entries,
             commands::update_entry,
@@ -53,6 +65,8 @@ pub fn run() {
             backup::delete_backup,
             backup::open_backup_dir,
             commands::preview_import_entries,
+            commands::preview_import_csv,
+            commands::import_csv,
             rekey::needs_rekey_migration,
             rekey::migrate_to_v2_keys,
         ])

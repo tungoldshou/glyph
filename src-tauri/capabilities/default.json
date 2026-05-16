@@ -12,8 +12,6 @@
     "clipboard-manager:allow-write-text",
     "dialog:allow-save",
     "dialog:allow-open",
-    "fs:allow-write-file",
-    "fs:allow-read-file",
     "fs:allow-write-text-file",
     "fs:allow-read-text-file",
     {
@@ -21,9 +19,12 @@
       "allow": [
         { "path": "$APPDATA/**" },
         { "path": "$APPLOCALDATA/**" },
-        { "path": "$DOCUMENT/**" },
-        { "path": "$DOWNLOAD/**" },
-        { "path": "$DESKTOP/**" }
+        { "path": "$DOCUMENT/*.csv" },
+        { "path": "$DOCUMENT/**/*.csv" },
+        { "path": "$DOWNLOAD/*.csv" },
+        { "path": "$DOWNLOAD/**/*.csv" },
+        { "path": "$DESKTOP/*.csv" },
+        { "path": "$DESKTOP/**/*.csv" }
       ]
     }
   ]

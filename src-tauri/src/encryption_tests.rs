@@ -91,6 +91,46 @@ fn test_v2_salt_round_trip_and_isolation() {
 }
 
 #[test]
+fn test_aad_round_trip() {
+    let key = encryption::derive_key("pw", &encryption::generate_salt_v3()).unwrap();
+    let aad_a = encryption::entry_aad("entry-A", "password");
+    let aad_b = encryption::entry_aad("entry-B", "password");
+
+    let ct = encryption::encrypt_aad("secret", &key, &aad_a).unwrap();
+    assert!(ct.starts_with("v1:"), "AAD ciphertext must carry v1 prefix");
+
+    // Same AAD round-trips cleanly.
+    let pt = encryption::decrypt_aad(&ct, &key, &aad_a).unwrap();
+    assert_eq!(pt, "secret");
+
+    // Swapping the ciphertext to a different entry slot must fail.
+    assert!(encryption::decrypt_aad(&ct, &key, &aad_b).is_err());
+}
+
+#[test]
+fn test_legacy_ciphertext_decrypts_via_aad_path() {
+    // A pre-v1 ciphertext (no `v1:` prefix) must still open through decrypt_aad
+    // so existing vaults keep working until the next rekey round.
+    let key = encryption::derive_key("pw", &encryption::generate_salt_v3()).unwrap();
+    let legacy = encryption::encrypt("legacy", &key).unwrap();
+    assert!(!legacy.starts_with("v1:"));
+    // AAD is ignored on legacy ciphertext.
+    let pt = encryption::decrypt_aad(&legacy, &key, b"ignored").unwrap();
+    assert_eq!(pt, "legacy");
+}
+
+#[test]
+fn test_v3_salt_with_calibrated_params() {
+    let salt = encryption::generate_salt_v3();
+    assert!(salt.starts_with("v3:"));
+    assert!(encryption::is_modern_salt(&salt));
+    // Round-trip a key derivation through v3.
+    let k1 = encryption::derive_key("pw", &salt).unwrap();
+    let k2 = encryption::derive_key("pw", &salt).unwrap();
+    assert_eq!(k1, k2);
+}
+
+#[test]
 fn test_legacy_and_v2_keys_are_independent() {
     // A given password produces different keys under legacy vs v2 salts,
     // proving the migration must re-encrypt ciphertext, not just swap salts.

@@ -1,0 +1,300 @@
+//! CSV import/export commands.
+
+use tauri::State;
+use zeroize::Zeroizing;
+use std::path::Path;
+use crate::database::DbState;
+use crate::state::AppState;
+use crate::encryption;
+use sqlx::Row;
+
+/// Read a CSV file off-disk after sanity-checking the path. We accept any
+/// absolute path the user picks via Tauri's file dialog — the dialog plugin
+/// already enforces the OS-level scope check. We just make sure the file
+/// exists, is regular, and isn't suspiciously huge (50 MB cap to bound RAM).
+fn read_csv_file(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(crate::errors::redact_io)?;
+    if !meta.is_file() {
+        return Err("Not a regular file".into());
+    }
+    if meta.len() > 50 * 1024 * 1024 {
+        return Err("File too large (50 MB max)".into());
+    }
+    std::fs::read_to_string(path).map_err(crate::errors::redact_io)
+}
+
+#[tauri::command]
+pub async fn export_entries(
+    db: State<'_, DbState>,
+    state: State<'_, AppState>
+) -> Result<String, String> {
+    let key = state.require_key()?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category FROM entries WHERE deleted_at IS NULL"
+    )
+    .fetch_all(&db.pool)
+    .await
+    .map_err(crate::errors::redact_db)?;
+
+    let mut wtr = csv::Writer::from_writer(vec![]);
+
+    // Write header
+    wtr.write_record(["title", "username", "password", "notes", "totp", "url", "category"])
+        .map_err(crate::errors::redact_db)?;
+
+    for row in rows {
+        let id: String = row.get("id");
+        let title_raw: String = row.get("title");
+        let username_raw: Option<String> = row.get("username");
+        let url_raw: Option<String> = row.get("url");
+        let category_raw: Option<String> = row.get("category");
+        let encrypted_password: String = row.get("encrypted_password");
+        let encrypted_notes: Option<String> = row.get("encrypted_notes");
+        let encrypted_totp_secret: Option<String> = row.get("encrypted_totp_secret");
+
+        let title = encryption::decrypt_required(&title_raw, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
+        let username = encryption::maybe_decrypt(username_raw, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
+        let url = encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
+        let category = encryption::maybe_decrypt(category_raw, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+
+        let password = encryption::decrypt_aad(
+            &encrypted_password,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "password"),
+        )?;
+        let notes = match encrypted_notes {
+            Some(n) => encryption::decrypt_aad(
+                &n,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "notes"),
+            )?,
+            None => "".to_string(),
+        };
+        let totp = match encrypted_totp_secret {
+            Some(t) => encryption::decrypt_aad(
+                &t,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "totp"),
+            )?,
+            None => "".to_string(),
+        };
+
+        wtr.write_record(&[
+            title,
+            username.unwrap_or_default(),
+            password,
+            notes,
+            totp,
+            url.unwrap_or_default(),
+            category.unwrap_or_default(),
+        ]).map_err(crate::errors::redact_db)?;
+    }
+
+    let data = String::from_utf8(wtr.into_inner().map_err(crate::errors::redact_db)?)
+        .map_err(crate::errors::redact_db)?;
+
+    Ok(data)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewItem {
+    pub title: String,
+    pub username: Option<String>,
+    pub url: Option<String>,
+    pub category: Option<String>,
+    pub has_totp: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreviewError {
+    pub row: usize,
+    pub message: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub valid: Vec<ImportPreviewItem>,
+    pub errors: Vec<ImportPreviewError>,
+}
+
+fn opt_string(s: &str) -> Option<String> {
+    if s.is_empty() { None } else { Some(s.to_string()) }
+}
+
+/// Path-based variant: reads the CSV in Rust to avoid the 4× IPC copy that the
+/// frontend `readTextFile` → invoke(csvData) path incurs for large files.
+#[tauri::command]
+pub async fn preview_import_csv(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<ImportPreview, String> {
+    state.require_authenticated()?;
+    let csv_data = read_csv_file(Path::new(&path))?;
+    parse_preview(&csv_data)
+}
+
+#[tauri::command]
+pub async fn import_csv(
+    path: String,
+    db: State<'_, DbState>,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    state.require_authenticated()?;
+    let csv_data = Zeroizing::new(read_csv_file(Path::new(&path))?);
+    import_csv_string(&csv_data, &db, &state).await
+}
+
+#[tauri::command]
+pub async fn preview_import_entries(
+    csv_data: String,
+    state: State<'_, AppState>,
+) -> Result<ImportPreview, String> {
+    state.require_authenticated()?;
+    parse_preview(&csv_data)
+}
+
+fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
+    let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
+    let mut valid = Vec::new();
+    let mut errors = Vec::new();
+
+    for (idx, result) in rdr.records().enumerate() {
+        let row_num = idx + 2; // header is row 1, data starts at row 2
+        match result {
+            Err(e) => {
+                errors.push(ImportPreviewError { row: row_num, message: e.to_string() });
+                continue;
+            }
+            Ok(record) => {
+                if record.len() < 3 {
+                    errors.push(ImportPreviewError { row: row_num, message: format!("Need at least 3 columns (title, username, password); got {}", record.len()) });
+                    continue;
+                }
+                let title = record.get(0).unwrap_or("").trim().to_string();
+                if title.is_empty() {
+                    errors.push(ImportPreviewError { row: row_num, message: "Title is empty".into() });
+                    continue;
+                }
+                let password = record.get(2).unwrap_or("");
+                if password.is_empty() {
+                    errors.push(ImportPreviewError { row: row_num, message: "Password is empty".into() });
+                    continue;
+                }
+                valid.push(ImportPreviewItem {
+                    title,
+                    username: record.get(1).and_then(opt_string),
+                    url: record.get(5).and_then(opt_string),
+                    category: record.get(6).and_then(opt_string),
+                    has_totp: record.get(4).map(|s| !s.is_empty()).unwrap_or(false),
+                });
+            }
+        }
+    }
+
+    Ok(ImportPreview { valid, errors })
+}
+
+#[tauri::command]
+pub async fn import_entries(
+    csv_data: String,
+    db: State<'_, DbState>,
+    state: State<'_, AppState>
+) -> Result<usize, String> {
+    let csv_data = Zeroizing::new(csv_data);
+    import_csv_string(&csv_data, &db, &state).await
+}
+
+async fn import_csv_string(
+    csv_data: &str,
+    db: &State<'_, DbState>,
+    state: &State<'_, AppState>,
+) -> Result<usize, String> {
+    let key = state.require_key()?;
+
+    let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
+        .fetch_one(&db.pool)
+        .await
+        .map_err(crate::errors::redact_db)?;
+
+    let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
+    let mut count = 0;
+
+    let mut tx = db.pool.begin().await.map_err(crate::errors::redact_db)?;
+
+    // Skip bad rows silently — user already saw them in preview.
+    for result in rdr.records() {
+        let record = match result {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        if record.len() < 3 { continue; }
+        let title = record.get(0).unwrap_or("").trim().to_string();
+        if title.is_empty() { continue; }
+        let password_clear = Zeroizing::new(record.get(2).unwrap_or("").to_string());
+        if password_clear.is_empty() { continue; }
+
+        let username = record.get(1).and_then(opt_string);
+        let notes_clear = record.get(3).and_then(opt_string).map(Zeroizing::new);
+        let totp_secret_clear = record.get(4).and_then(opt_string).map(Zeroizing::new);
+        let url = record.get(5).and_then(opt_string);
+        let category = record.get(6).and_then(opt_string);
+
+        let id = uuid::Uuid::new_v4().to_string();
+
+        let encrypted_password = encryption::encrypt_aad(
+            &password_clear,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "password"),
+        )?;
+        let encrypted_notes = match notes_clear {
+            Some(n) => Some(encryption::encrypt_aad(
+                &n,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "notes"),
+            )?),
+            None => None,
+        };
+        let encrypted_totp_secret = match totp_secret_clear {
+            Some(t) => Some(encryption::encrypt_aad(
+                &t,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "totp"),
+            )?),
+            None => None,
+        };
+
+        let enc_title = encryption::encrypt_required(&title, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
+        let enc_username = encryption::maybe_encrypt(&username, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
+        let enc_url = encryption::maybe_encrypt(&url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
+        let enc_category = encryption::maybe_encrypt(&category, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "#
+        )
+        .bind(&id)
+        .bind(&vault_id)
+        .bind(enc_title)
+        .bind(enc_username)
+        .bind(encrypted_password)
+        .bind(encrypted_notes)
+        .bind(encrypted_totp_secret)
+        .bind(enc_url)
+        .bind(enc_category)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::errors::redact_db)?;
+
+        count += 1;
+    }
+
+    tx.commit().await.map_err(crate::errors::redact_db)?;
+
+    Ok(count)
+}
