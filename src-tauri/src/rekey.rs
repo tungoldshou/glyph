@@ -153,8 +153,9 @@ pub async fn reencrypt_vault(
 
 #[tauri::command]
 pub async fn needs_rekey_migration(db: State<'_, DbState>) -> Result<bool, String> {
+    let pool = db.get()?;
     let row = sqlx::query("SELECT key_salt FROM vaults LIMIT 1")
-        .fetch_optional(&db.pool)
+        .fetch_optional(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
     Ok(match row {
@@ -175,8 +176,9 @@ pub async fn migrate_to_v2_keys(
 ) -> Result<String, String> {
     let password = Zeroizing::new(password);
 
+    let pool = db.get()?;
     let row = sqlx::query("SELECT id, master_hash, key_salt FROM vaults LIMIT 1")
-        .fetch_optional(&db.pool)
+        .fetch_optional(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
     let (vault_id, current_hash, current_salt): (String, String, String) = match row {
@@ -199,7 +201,7 @@ pub async fn migrate_to_v2_keys(
     let new_key = EncryptionKey::new(encryption::derive_key(&password, &new_salt)?);
     let new_hash = encryption::hash_password(&password)?;
 
-    reencrypt_vault(&db.pool, &vault_id, &new_hash, &new_salt, &old_key, &new_key).await?;
+    reencrypt_vault(&pool, &vault_id, &new_hash, &new_salt, &old_key, &new_key).await?;
 
     *state.key.lock().unwrap() = Some(new_key);
 

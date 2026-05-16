@@ -131,6 +131,33 @@ fn test_v3_salt_with_calibrated_params() {
 }
 
 #[test]
+fn test_db_key_is_deterministic_and_distinct() {
+    let data_key = [42u8; 32];
+    let db_key_a = encryption::derive_db_key(&data_key);
+    let db_key_b = encryption::derive_db_key(&data_key);
+    assert_eq!(db_key_a, db_key_b, "same input must yield same db key");
+
+    // Different data key → different db key.
+    let other = [7u8; 32];
+    let db_key_other = encryption::derive_db_key(&other);
+    assert_ne!(db_key_a, db_key_other);
+
+    // db_key must not equal data_key (domain separation worked).
+    assert_ne!(db_key_a, data_key);
+}
+
+#[test]
+fn test_db_key_sqlcipher_pragma_format() {
+    let data_key = [0xab; 32];
+    let db_key = encryption::derive_db_key(&data_key);
+    let p = encryption::db_key_as_sqlcipher_pragma(&db_key);
+    assert!(p.starts_with("x'") && p.ends_with('\''));
+    // 64 hex digits between the quotes.
+    assert_eq!(p.len(), 2 + 64 + 1);
+    assert!(p.chars().skip(2).take(64).all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
 fn test_legacy_and_v2_keys_are_independent() {
     // A given password produces different keys under legacy vs v2 salts,
     // proving the migration must re-encrypt ciphertext, not just swap salts.

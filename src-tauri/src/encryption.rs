@@ -233,6 +233,36 @@ pub fn entry_aad(entry_id: &str, field: &str) -> Vec<u8> {
     format!("{}|{}", entry_id, field).into_bytes()
 }
 
+/// Domain-separated SQLCipher DB key derivation, retained behind `#[allow(dead_code)]`
+/// in case we ever want to bypass SQLCipher's internal PBKDF2 by passing raw key
+/// bytes instead of a passphrase. The active code path uses the master password
+/// directly as the SQLCipher passphrase and lets SQLCipher's own KDF do the work.
+const DB_KEY_CONTEXT: &[u8] = b"glyph/sqlcipher-db-key/v1";
+
+#[allow(dead_code)]
+pub fn derive_db_key(data_key: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data_key);
+    h.update(DB_KEY_CONTEXT);
+    let digest = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+#[allow(dead_code)]
+pub fn db_key_as_sqlcipher_pragma(db_key: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(2 + 64 + 1);
+    s.push_str("x'");
+    for b in db_key.iter() {
+        let _ = write!(s, "{:02x}", b);
+    }
+    s.push('\'');
+    s
+}
+
 /// Encrypt an optional metadata column (title/username/url/category). Empty
 /// strings stay `None` to preserve sortable NULLs and to avoid leaking length.
 pub fn maybe_encrypt(

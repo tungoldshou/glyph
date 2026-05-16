@@ -29,11 +29,12 @@ pub async fn export_entries(
     state: State<'_, AppState>
 ) -> Result<String, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let rows = sqlx::query(
         "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category FROM entries WHERE deleted_at IS NULL"
     )
-    .fetch_all(&db.pool)
+    .fetch_all(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
 
@@ -214,16 +215,17 @@ async fn import_csv_string(
     state: &State<'_, AppState>,
 ) -> Result<usize, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
-        .fetch_one(&db.pool)
+        .fetch_one(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
     let mut count = 0;
 
-    let mut tx = db.pool.begin().await.map_err(crate::errors::redact_db)?;
+    let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
     // Skip bad rows silently — user already saw them in preview.
     for result in rdr.records() {

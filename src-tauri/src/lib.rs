@@ -11,7 +11,6 @@ mod rekey;
 mod state;
 use database::DbState;
 use state::AppState;
-use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -21,15 +20,13 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new())
+        .manage(DbState::new())
         .setup(|app| {
             let handle = app.handle().clone();
-            // Initialize the DB pool synchronously inside setup so that any IPC
-            // command fired in the first frames (e.g. `is_initialized` on the
-            // login screen) cannot race with `handle.manage(DbState { ... })`.
-            let pool = tauri::async_runtime::block_on(async {
-                database::init_db(&handle).await
-            }).expect("failed to init db");
-            handle.manage(DbState { pool });
+            // Ensure the data dir exists and the legacy migration ran. The DB
+            // pool itself is opened lazily inside `login` so SQLCipher can set
+            // its key before any read — see database::open_encrypted_pool.
+            database::ensure_data_dir(&handle).expect("failed to ensure data dir");
 
             // Warm up Argon2 self-calibration off the UI thread so the first
             // login derive doesn't pay the bench cost.

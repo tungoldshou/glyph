@@ -13,11 +13,12 @@ pub async fn get_entries(
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let rows = sqlx::query(
         "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
     )
-    .fetch_all(&db.pool)
+    .fetch_all(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
 
@@ -49,11 +50,12 @@ pub async fn get_trash_entries(
     state: State<'_, AppState>
 ) -> Result<Vec<VaultEntry>, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let rows = sqlx::query(
         "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
     )
-    .fetch_all(&db.pool)
+    .fetch_all(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
 
@@ -86,6 +88,7 @@ pub async fn create_entry(
     state: State<'_, AppState>
 ) -> Result<String, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let id = uuid::Uuid::new_v4().to_string();
 
@@ -117,7 +120,7 @@ pub async fn create_entry(
     let enc_category = encryption::maybe_encrypt(&payload.category, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
 
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
-        .fetch_one(&db.pool)
+        .fetch_one(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
@@ -137,7 +140,7 @@ pub async fn create_entry(
     .bind(enc_url)
     .bind(enc_category)
     .bind(payload.is_favorite)
-    .execute(&db.pool)
+    .execute(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
 
@@ -152,6 +155,7 @@ pub async fn update_entry(
     state: State<'_, AppState>
 ) -> Result<(), String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let encrypted_password = encryption::encrypt_aad(
         &payload.password_clear,
@@ -199,7 +203,7 @@ pub async fn update_entry(
     .bind(payload.is_favorite)
     .bind(now)
     .bind(id)
-    .execute(&db.pool)
+    .execute(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
 
@@ -213,12 +217,13 @@ pub async fn get_entry(
     state: State<'_, AppState>
 ) -> Result<VaultEntryDetail, String> {
     let key = state.require_key()?;
+    let pool = db.get()?;
 
     let row = sqlx::query(
         "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, deleted_at, updated_at FROM entries WHERE id = ?"
     )
     .bind(&id)
-    .fetch_optional(&db.pool)
+    .fetch_optional(&pool)
     .await
     .map_err(crate::errors::redact_db)?
     .ok_or("Entry not found")?;
@@ -276,13 +281,14 @@ pub async fn delete_entry(
     state: State<'_, AppState>
 ) -> Result<(), String> {
     state.require_authenticated()?;
+    let pool = db.get()?;
 
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query("UPDATE entries SET deleted_at = ? WHERE id = ?")
         .bind(now)
         .bind(id)
-        .execute(&db.pool)
+        .execute(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
@@ -296,10 +302,11 @@ pub async fn restore_entry(
     state: State<'_, AppState>
 ) -> Result<(), String> {
     state.require_authenticated()?;
+    let pool = db.get()?;
 
     sqlx::query("UPDATE entries SET deleted_at = NULL WHERE id = ?")
         .bind(id)
-        .execute(&db.pool)
+        .execute(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
@@ -313,10 +320,11 @@ pub async fn permanent_delete_entry(
     state: State<'_, AppState>
 ) -> Result<(), String> {
     state.require_authenticated()?;
+    let pool = db.get()?;
 
     sqlx::query("DELETE FROM entries WHERE id = ?")
         .bind(id)
-        .execute(&db.pool)
+        .execute(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
@@ -331,11 +339,12 @@ pub async fn toggle_favorite(
     state: State<'_, AppState>
 ) -> Result<(), String> {
     state.require_authenticated()?;
+    let pool = db.get()?;
 
     sqlx::query("UPDATE entries SET is_favorite = ? WHERE id = ?")
         .bind(is_favorite)
         .bind(id)
-        .execute(&db.pool)
+        .execute(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
