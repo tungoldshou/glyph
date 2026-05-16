@@ -5,7 +5,7 @@ import { translations } from "@/lib/i18n";
 import { Loader2, Lock, Upload, Download, Check, X, Trash2, FolderOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { save, open } from '@tauri-apps/plugin-dialog';
-import { writeTextFile, readTextFile } from '@tauri-apps/plugin-fs';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,7 +75,7 @@ export default function Settings() {
     const [changePwdForm, setChangePwdForm] = useState({ old: "", new: "", confirm: "" });
     const [changePwdError, setChangePwdError] = useState("");
     const [backupList, setBackupList] = useState<BackupInfo[]>([]);
-    const [importPreview, setImportPreview] = useState<{ csv: string; preview: ImportPreview } | null>(null);
+    const [importPreview, setImportPreview] = useState<{ path: string; preview: ImportPreview } | null>(null);
 
     useEffect(() => {
         invoke<BackupInfo[]>("list_backups").then(setBackupList).catch(console.error);
@@ -130,9 +130,10 @@ export default function Settings() {
                 filters: [{ name: 'CSV', extensions: ['csv'] }]
             });
             if (filePath) {
-                const csvData = await readTextFile(filePath);
-                const preview = await invoke<ImportPreview>("preview_import_entries", { csvData });
-                setImportPreview({ csv: csvData, preview });
+                // Send the path; backend reads the file and parses. Avoids the
+                // double IPC copy of a potentially-large CSV.
+                const preview = await invoke<ImportPreview>("preview_import_csv", { path: filePath });
+                setImportPreview({ path: filePath, preview });
             }
         } catch (e) {
             toast.error(String(e));
@@ -145,7 +146,7 @@ export default function Settings() {
         if (!importPreview) return;
         setProcessing(true);
         try {
-            const count = await invoke<number>("import_entries", { csvData: importPreview.csv });
+            const count = await invoke<number>("import_csv", { path: importPreview.path });
             toast.success(t.settings.import_success.replace("{count}", count.toString()));
             setImportPreview(null);
         } catch (e) {

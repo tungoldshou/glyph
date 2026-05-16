@@ -12,6 +12,7 @@ import { avatarFor } from "@/lib/avatar";
 import Fuse from 'fuse.js';
 import { toast } from "sonner";
 import * as OTPAuth from "otpauth";
+import { useVirtualizer } from "@tanstack/react-virtual";
 
 import EntryDetail from "../components/EntryDetail";
 import CreateEntry from "../components/CreateEntry";
@@ -38,6 +39,8 @@ export default function Dashboard() {
     const [refreshTick, setRefreshTick] = useState(0);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+    const scrollParentRef = useRef<HTMLDivElement>(null);
 
     const t = translations[language];
 
@@ -107,24 +110,31 @@ export default function Dashboard() {
         if (isListView) fetchData();
     }, [view, refreshTick, fetchData, isListView]);
 
-    const currentList = useMemo(() => {
-        let list: VaultEntry[];
-        if (view === "trash") list = allTrash;
-        else if (view === "favorites") list = allEntries.filter(e => e.is_favorite);
-        else if (selectedCategory) list = allEntries.filter(e => e.category === selectedCategory);
-        else list = allEntries;
+    const baseList = useMemo(() => {
+        if (view === "trash") return allTrash;
+        if (view === "favorites") return allEntries.filter(e => e.is_favorite);
+        if (selectedCategory) return allEntries.filter(e => e.category === selectedCategory);
+        return allEntries;
+    }, [view, allEntries, allTrash, selectedCategory]);
 
+    // Build Fuse index only when the underlying list changes, not on every keystroke.
+    const fuse = useMemo(
+        () => new Fuse(baseList, { keys: ['title', 'username', 'url'], threshold: 0.4 }),
+        [baseList]
+    );
+
+    const currentList = useMemo(() => {
         if (searchQuery) {
-            const fuse = new Fuse(list, { keys: ['title', 'username', 'url'], threshold: 0.4 });
-            list = fuse.search(searchQuery).map(r => r.item);
-        } else if (sortMode === 'alpha') {
-            list = [...list].sort((a, b) =>
+            return fuse.search(searchQuery).map(r => r.item);
+        }
+        if (sortMode === 'alpha') {
+            return [...baseList].sort((a, b) =>
                 a.title.localeCompare(b.title, undefined, { sensitivity: 'base' })
             );
         }
         // 'recent' mode: keep backend order (updated_at DESC)
-        return list;
-    }, [view, allEntries, allTrash, selectedCategory, searchQuery, sortMode]);
+        return baseList;
+    }, [baseList, fuse, searchQuery, sortMode]);
 
     const groupedList = useMemo(() => {
         if (searchQuery || sortMode !== 'alpha') return null;
@@ -145,6 +155,42 @@ export default function Dashboard() {
         return groups.length > 1 ? groups : null;
     }, [currentList, searchQuery, sortMode]);
 
+    // Flatten headers + rows into a single virtualizable list. `rowIdx` for
+    // `row` items equals their position in `currentList` so keyboard nav and
+    // highlightedIndex semantics stay unchanged.
+    type FlatItem =
+        | { kind: 'header'; letter: string }
+        | { kind: 'row'; entry: VaultEntry; rowIdx: number };
+    const flatItems = useMemo<FlatItem[]>(() => {
+        if (groupedList) {
+            const out: FlatItem[] = [];
+            for (const g of groupedList) {
+                out.push({ kind: 'header', letter: g.letter });
+                g.items.forEach((entry, i) => {
+                    out.push({ kind: 'row', entry, rowIdx: g.startIndex + i });
+                });
+            }
+            return out;
+        }
+        return currentList.map((entry, idx) => ({ kind: 'row' as const, entry, rowIdx: idx }));
+    }, [groupedList, currentList]);
+
+    // Map row index back to virtual index for highlight-scroll.
+    const rowIdxToVirtual = useMemo(() => {
+        const m = new Map<number, number>();
+        flatItems.forEach((it, vi) => {
+            if (it.kind === 'row') m.set(it.rowIdx, vi);
+        });
+        return m;
+    }, [flatItems]);
+
+    const rowVirtualizer = useVirtualizer({
+        count: isListView ? flatItems.length : 0,
+        getScrollElement: () => scrollParentRef.current,
+        estimateSize: (i) => (flatItems[i]?.kind === 'header' ? 28 : 48),
+        overscan: 8,
+    });
+
     useEffect(() => { setHighlightedIndex(0); }, [view, selectedCategory, searchQuery]);
 
     useEffect(() => {
@@ -152,6 +198,16 @@ export default function Dashboard() {
             setHighlightedIndex(Math.max(0, currentList.length - 1));
         }
     }, [currentList, highlightedIndex]);
+
+    // Scroll the highlighted row into view exactly once per index change.
+    // Doing this via a render-time ref callback re-fires on every render and
+    // causes layout thrash on hover.
+    useEffect(() => {
+        const vIdx = rowIdxToVirtual.get(highlightedIndex);
+        if (vIdx !== undefined) {
+            rowVirtualizer.scrollToIndex(vIdx, { align: 'auto' });
+        }
+    }, [highlightedIndex, rowIdxToVirtual, rowVirtualizer]);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -381,7 +437,7 @@ export default function Dashboard() {
                     </div>
                 </header>
 
-                <div className={cn("flex-1 overflow-auto", groupedList && "scroll-pt-7")}>
+                <div ref={scrollParentRef} className={cn("flex-1 overflow-auto", groupedList && "scroll-pt-7")}>
                     <AnimatePresence mode="wait">
                         {(view === "list" || view === "favorites" || view === "trash") && (
                             <motion.div
@@ -398,8 +454,6 @@ export default function Dashboard() {
                                         const isHighlighted = flatIdx === highlightedIndex;
                                         return (
                                             <div
-                                                key={entry.id}
-                                                ref={isHighlighted ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
                                                 className={cn(
                                                     "group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50",
                                                     isHighlighted ? "bg-accent" : "hover:bg-muted/60"
@@ -468,17 +522,44 @@ export default function Dashboard() {
                                         );
                                     };
 
-                                    if (groupedList) {
-                                        return groupedList.map(group => (
-                                            <div key={group.letter}>
-                                                <div className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm px-4 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/70 border-b border-border/40">
-                                                    {group.letter}
-                                                </div>
-                                                {group.items.map((entry, i) => renderRow(entry, group.startIndex + i))}
-                                            </div>
-                                        ));
-                                    }
-                                    return currentList.map((entry, idx) => renderRow(entry, idx));
+                                    const virtualItems = rowVirtualizer.getVirtualItems();
+                                    const totalSize = rowVirtualizer.getTotalSize();
+                                    return (
+                                        <div style={{ height: totalSize, position: 'relative', width: '100%' }}>
+                                            {virtualItems.map((vi) => {
+                                                const item = flatItems[vi.index];
+                                                if (!item) return null;
+                                                return (
+                                                    <div
+                                                        key={vi.key}
+                                                        ref={(el) => {
+                                                            if (item.kind === 'row') {
+                                                                if (el) rowRefs.current.set(item.rowIdx, el);
+                                                                else rowRefs.current.delete(item.rowIdx);
+                                                            }
+                                                            rowVirtualizer.measureElement(el);
+                                                        }}
+                                                        data-index={vi.index}
+                                                        style={{
+                                                            position: 'absolute',
+                                                            top: 0,
+                                                            left: 0,
+                                                            width: '100%',
+                                                            transform: `translateY(${vi.start}px)`,
+                                                        }}
+                                                    >
+                                                        {item.kind === 'header' ? (
+                                                            <div className="bg-background/95 backdrop-blur-sm px-4 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/70 border-b border-border/40">
+                                                                {item.letter}
+                                                            </div>
+                                                        ) : (
+                                                            renderRow(item.entry, item.rowIdx)
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    );
                                 })()}
                                 {currentList.length === 0 && !loading && (
                                     <div className="flex flex-col items-center justify-center py-24 text-muted-foreground">
