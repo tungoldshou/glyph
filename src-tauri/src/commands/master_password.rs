@@ -41,7 +41,7 @@ pub async fn change_master_password(
     // the user can recover from this backup. The snapshot is still encrypted
     // with the OLD SQLCipher key, so the user logs in to it with the old
     // password if recovery is needed.
-    crate::backup::create_backup(app_handle.clone()).await?;
+    crate::backup::create_backup(app_handle.clone(), db.clone()).await?;
 
     // 3. Derive keys — wrap in EncryptionKey so the raw bytes zeroize on drop.
     let old_key = EncryptionKey::new(encryption::derive_key(&old_password, &current_salt)?);

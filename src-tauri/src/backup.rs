@@ -1,11 +1,10 @@
 use std::fs;
 use std::path::PathBuf;
-use tauri::Manager;
+use tauri::{Manager, State};
 use chrono::Local;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::Executor;
+use sqlx::{Executor, SqlitePool};
 
-use crate::database::DB_FILENAME;
+use crate::database::{DB_FILENAME, DbState};
 
 const BACKUP_PREFIX: &str = "glyph_backup_";
 const LEGACY_BACKUP_PREFIX: &str = "rustvault_backup_";
@@ -79,34 +78,29 @@ fn validate_backup_filename(filename: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Flush WAL into the main DB file so a plain `fs::copy` captures a consistent snapshot.
-/// Opens a brief side connection — failures here are non-fatal because WAL replay on
-/// the restored copy still produces a usable database; we just log and continue.
-async fn checkpoint_wal(db_path: &PathBuf) -> Result<(), String> {
-    let opts = SqliteConnectOptions::new()
-        .filename(db_path)
-        .create_if_missing(false);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(opts)
-        .await
-        .map_err(crate::errors::redact_io)?;
-    pool.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-        .await
-        .map_err(crate::errors::redact_io)?;
-    pool.close().await;
-    Ok(())
+/// Flush WAL into the main DB file so a plain `fs::copy` captures a consistent
+/// snapshot. Uses the already-authenticated pool — opening a side connection
+/// without the SQLCipher key would just fail with `file is not a database`,
+/// since after the SQLCipher migration there's no readable key-less view.
+/// Failures here are non-fatal — WAL replay on the restored copy still
+/// produces a usable database.
+async fn checkpoint_wal(pool: &SqlitePool) {
+    let _ = pool.execute("PRAGMA wal_checkpoint(TRUNCATE);").await;
 }
 
 #[tauri::command]
-pub async fn create_backup(app_handle: tauri::AppHandle) -> Result<String, String> {
+pub async fn create_backup(app_handle: tauri::AppHandle, db: State<'_, DbState>) -> Result<String, String> {
     let db_path = get_db_path(&app_handle)?;
     if !db_path.exists() {
         return Err("Database file not found".into());
     }
 
-    // Best-effort: flush WAL into the main file so the copy is consistent.
-    let _ = checkpoint_wal(&db_path).await;
+    // Best-effort WAL flush. Silent if the pool isn't open (caller not
+    // authenticated) — the copy is still safe, just may miss the last
+    // WAL-resident write, which SQLCipher replays on next open anyway.
+    if let Ok(pool) = db.get() {
+        checkpoint_wal(&pool).await;
+    }
 
     let backups_dir = get_backups_dir(&app_handle)?;
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
