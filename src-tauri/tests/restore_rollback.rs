@@ -356,3 +356,84 @@ async fn restoring_a_snapshot_with_a_wal_keeps_the_commits_in_it() {
          dropping it is a silent partial restore, not a failed one"
     );
 }
+
+// ---------------------------------------------------------------------------
+// `pre_restore` snapshot naming
+// ---------------------------------------------------------------------------
+
+/// Names of the `pre_restore` snapshots sitting in `dir`, sorted.
+fn pre_restore_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|n| n.starts_with("glyph_pre_restore_") && n.ends_with(".db"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Block until the start of a fresh wall-clock second.
+///
+/// The point of the test below is that two restores land in the *same* second.
+/// Without this alignment a second-resolution name could still produce two
+/// files by crossing a boundary, and the test would pass on the buggy code.
+fn wait_for_fresh_second() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    loop {
+        let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        if elapsed.subsec_millis() < 40 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Two restores inside the same wall-clock second must keep two snapshots.
+///
+/// The snapshot name was second-resolution, so the second restore wrote its
+/// snapshot over the first one's: the safety net for one bad restore silently
+/// destroyed the safety net for the previous one.
+#[tokio::test]
+async fn two_restores_in_the_same_second_keep_both_snapshots() {
+    let src_dir = tmp_dir("pr-src");
+    let src_db_path = seed_vault(&src_dir).await;
+    let backup_path = src_dir.join("glyph_backup_src.db");
+    make_backup(&src_db_path, &backup_path).await;
+
+    let dst_dir = tmp_dir("pr-dst");
+    let dst_db_path = seed_vault(&dst_dir).await;
+
+    // Unlock once, outside the timed window: `unlocked()` derives a key with
+    // Argon2 (~0.6 s), which would push the two restores into different seconds
+    // and hide the very collision this test is about. The first restore uses the
+    // live pool; the second one runs on the locked path, because a restore closes
+    // the pool and clears the key.
+    let (db, state) = unlocked(&dst_db_path).await;
+
+    wait_for_fresh_second();
+
+    for attempt in 1..=2 {
+        backup::restore_vault_from_backup(&dst_db_path, &dst_dir, &backup_path, &db, &state)
+            .await
+            .unwrap_or_else(|e| panic!("restore #{attempt} failed: {e}"));
+    }
+
+    let names = pre_restore_names(&dst_dir);
+    assert_eq!(
+        names.len(),
+        2,
+        "each restore must keep its own snapshot; got {names:?}"
+    );
+
+    // Fixed-width, sortable, and fine-grained enough to tell two restores in the
+    // same second apart: `%Y-%m-%d_%H-%M-%S-%3f`.
+    let stamp = names[0]
+        .trim_start_matches("glyph_pre_restore_")
+        .trim_end_matches(".db");
+    assert_eq!(
+        stamp.len(),
+        "2026-01-01_00-00-00-000".len(),
+        "snapshot stamp must carry milliseconds, got {stamp:?}"
+    );
+}

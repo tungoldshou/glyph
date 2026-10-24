@@ -53,9 +53,11 @@ async fn open_vault(db_path: &Path) -> (SqlitePool, String) {
 
 /// Run a real migration file against `pool`.
 ///
-/// The files are embedded into the test binary at compile time, so this always
-/// exercises the SQL that actually ships — a hand-copied `UPDATE` here could
-/// silently drift from the migration it claims to simulate.
+/// This reads the migration from disk at test time — `env!("CARGO_MANIFEST_DIR")`
+/// is baked in at compile time, but the file itself is not — so the test always
+/// exercises the SQL that actually ships, and editing a migration is picked up
+/// without rebuilding. A hand-copied `UPDATE` here could silently drift from the
+/// migration it claims to simulate.
 async fn apply_migration(pool: &SqlitePool, filename: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("migrations")

@@ -296,17 +296,28 @@ pub async fn list_backups_for_recovery(
 
 fn list_backup_files(app_handle: &tauri::AppHandle) -> Result<Vec<BackupInfo>, String> {
     let backups_dir = get_backups_dir(app_handle)?;
+    Ok(collect_backup_infos(&backups_dir))
+}
 
-    let mut backups = Vec::new();
-    let entries = match fs::read_dir(&backups_dir) {
+/// Read `dir` and return one entry per recognised backup file.
+///
+/// Public so the ordering rule can be exercised against a directory of real
+/// files: the command wrapper needs a `tauri::AppHandle`, which an integration
+/// test cannot build, and hand-copying the loop into a test would let the
+/// shipped ordering drift away from the asserted one.
+pub fn collect_backup_infos(dir: &Path) -> Vec<BackupInfo> {
+    // The mtime rides along with the entry, so the ordering below does not have
+    // to go back and stat every file a second time.
+    let mut backups: Vec<(Option<std::time::SystemTime>, BackupInfo)> = Vec::new();
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
             eprintln!(
                 "[glyph::fs] failed to read backups dir {}: {}",
-                backups_dir.display(),
+                dir.display(),
                 e
             );
-            return Ok(backups);
+            return Vec::new();
         }
     };
 
@@ -327,28 +338,38 @@ fn list_backup_files(app_handle: &tauri::AppHandle) -> Result<Vec<BackupInfo>, S
             Ok(metadata) => metadata,
             Err(_) => continue,
         };
-        let modified = metadata
-            .modified()
+        let modified_time = metadata.modified().ok();
+        let modified = modified_time
             .map(|t| {
                 let dt: chrono::DateTime<Local> = t.into();
                 dt.format("%Y-%m-%d %H:%M:%S").to_string()
             })
             .unwrap_or_default();
-        backups.push(BackupInfo {
-            filename,
-            size: metadata.len(),
-            modified,
-            kind: kind.to_string(),
-            // A cheap 16-byte read per file; it lets the UI grey out a backup
-            // that the restore path would refuse anyway (the plaintext
-            // pre-migration snapshot) instead of offering an action that can
-            // only fail.
-            restorable: validate_restored_file(&path).is_ok(),
-        });
+        backups.push((
+            modified_time,
+            BackupInfo {
+                filename,
+                size: metadata.len(),
+                modified,
+                kind: kind.to_string(),
+                // A cheap 16-byte read per file; it lets the UI grey out a backup
+                // that the restore path would refuse anyway (the plaintext
+                // pre-migration snapshot) instead of offering an action that can
+                // only fail.
+                restorable: validate_restored_file(&path).is_ok(),
+            },
+        ));
     }
 
-    backups.sort_by(|a, b| b.filename.cmp(&a.filename));
-    Ok(backups)
+    // Newest first, by the same clock the rotation uses (`cleanup_old` sorts by
+    // mtime). Ordering on the filename looked equivalent because the names embed
+    // a timestamp, but the two disagree as soon as a file is copied, restored or
+    // touched: the name then says when the backup was *taken*, while mtime says
+    // when it landed here — which is what the user is actually looking at.
+    // The filename tiebreak keeps the order stable for equal mtimes instead of
+    // inheriting whatever `read_dir` happened to return.
+    backups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.filename.cmp(&a.1.filename)));
+    backups.into_iter().map(|(_, info)| info).collect()
 }
 
 /// Reject a file that clearly is not a database we wrote.
@@ -502,7 +523,12 @@ pub async fn restore_vault_from_backup(
 ) -> Result<(), String> {
     // Snapshot the current vault before we touch it. If the backup turns out to
     // be junk, this is what we put back.
-    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+    //
+    // Millisecond resolution, unlike the other snapshot names: two restores can
+    // land in the same second, and a shared name means the second one writes its
+    // snapshot over the first — destroying the safety net for the previous bad
+    // restore. Still fixed-width, so the names keep sorting chronologically.
+    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S-%3f");
     let pre_restore_path = backups_dir.join(format!("{}{}.db", PRE_RESTORE_PREFIX, stamp));
     let mut pre_restore_created = false;
 
