@@ -20,10 +20,14 @@ export function useAutoBackup() {
             return;
         }
 
-        invoke('create_backup').catch((e) => console.error('[AutoBackup] initial backup failed:', e));
+        invoke('create_backup').catch((e) =>
+            console.error('[AutoBackup] initial backup failed:', e)
+        );
 
         intervalRef.current = setInterval(() => {
-            invoke('create_backup').catch((e) => console.error('[AutoBackup] scheduled backup failed:', e));
+            invoke('create_backup').catch((e) =>
+                console.error('[AutoBackup] scheduled backup failed:', e)
+            );
         }, autoBackupInterval);
 
         return clear;

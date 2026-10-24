@@ -2,8 +2,8 @@ import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/store';
 
-const POLL_INTERVAL_MS = 15_000;          // how often to ask backend if we've expired
-const HEARTBEAT_THROTTLE_MS = 5_000;       // min gap between heartbeat invocations
+const POLL_INTERVAL_MS = 15_000; // how often to ask backend if we've expired
+const HEARTBEAT_THROTTLE_MS = 5_000; // min gap between heartbeat invocations
 
 /**
  * Server-authoritative auto-lock. The backend owns the idle timer, so synthetic
@@ -27,15 +27,25 @@ export function useAutoLock() {
             const now = Date.now();
             if (now - lastHeartbeatRef.current < HEARTBEAT_THROTTLE_MS) return;
             lastHeartbeatRef.current = now;
-            invoke('heartbeat').catch(() => { /* best effort */ });
+            invoke('heartbeat').catch(() => {
+                /* best effort */
+            });
         };
 
-        const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keypress', 'scroll', 'touchstart'];
+        const events: (keyof WindowEventMap)[] = [
+            'mousemove',
+            'mousedown',
+            'keypress',
+            'scroll',
+            'touchstart',
+        ];
         events.forEach((evt) => window.addEventListener(evt, sendHeartbeat));
 
         const interval = setInterval(async () => {
             try {
-                const locked = await invoke<boolean>('check_auto_lock', { idleSecsThreshold: idleSecs });
+                const locked = await invoke<boolean>('check_auto_lock', {
+                    idleSecsThreshold: idleSecs,
+                });
                 if (locked) {
                     setAuthenticated(false);
                 }

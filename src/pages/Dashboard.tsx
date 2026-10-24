@@ -1,25 +1,40 @@
-import { useEffect, useState, useRef, useMemo, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { useAppStore, VaultEntry } from "../store";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Plus, Search, Settings as SettingsIcon, LogOut, User, Key, Copy, Smartphone, Star, Trash2, Inbox, ArrowDownAZ, Clock } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
-import { cn } from "@/lib/utils";
-import { translations } from "@/lib/i18n";
-import { avatarFor } from "@/lib/avatar";
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { useAppStore, VaultEntry } from '../store';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+    Plus,
+    Search,
+    Settings as SettingsIcon,
+    LogOut,
+    User,
+    Key,
+    Copy,
+    Smartphone,
+    Star,
+    Trash2,
+    Inbox,
+    ArrowDownAZ,
+    Clock,
+    AlertTriangle,
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { cn } from '@/lib/utils';
+import { translations } from '@/lib/i18n';
+import { copyToClipboardSafely } from '@/lib/clipboard';
+import { avatarFor } from '@/lib/avatar';
 import Fuse from 'fuse.js';
-import { toast } from "sonner";
-import * as OTPAuth from "otpauth";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { toast } from 'sonner';
+import * as OTPAuth from 'otpauth';
+import { useVirtualizer } from '@tanstack/react-virtual';
 
-import EntryDetail from "../components/EntryDetail";
-import CreateEntry from "../components/CreateEntry";
-import Settings from "../components/Settings";
-import { CATEGORIES } from "@/components/CategorySelector";
+import EntryDetail from '../components/EntryDetail';
+import CreateEntry from '../components/CreateEntry';
+import Settings from '../components/Settings';
+import { CATEGORIES } from '@/components/CategorySelector';
 
-type ViewState = "list" | "favorites" | "trash" | "create" | "detail" | "settings";
+type ViewState = 'list' | 'favorites' | 'trash' | 'create' | 'detail' | 'settings';
 
 export default function Dashboard() {
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
@@ -29,14 +44,15 @@ export default function Dashboard() {
     const setSortMode = useAppStore((state) => state.setSortMode);
 
     const [loading, setLoading] = useState(false);
-    const [view, setView] = useState<ViewState>("list");
+    const [view, setView] = useState<ViewState>('list');
     const [selectedId, setSelectedId] = useState<string | null>(null);
-    const [searchQuery, setSearchQuery] = useState("");
+    const [searchQuery, setSearchQuery] = useState('');
     const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
     const [allEntries, setAllEntries] = useState<VaultEntry[]>([]);
     const [allTrash, setAllTrash] = useState<VaultEntry[]>([]);
     const [highlightedIndex, setHighlightedIndex] = useState(0);
     const [refreshTick, setRefreshTick] = useState(0);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
     const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -44,76 +60,89 @@ export default function Dashboard() {
 
     const t = translations[language];
 
-    const isListView = view === "list" || view === "favorites" || view === "trash";
+    const isListView = view === 'list' || view === 'favorites' || view === 'trash';
 
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            if (view === "trash") {
-                const data = await invoke<VaultEntry[]>("get_trash_entries");
+            if (view === 'trash') {
+                const data = await invoke<VaultEntry[]>('get_trash_entries');
                 setAllTrash(data);
-            } else if (view === "list" || view === "favorites") {
-                const data = await invoke<VaultEntry[]>("get_entries");
+            } else if (view === 'list' || view === 'favorites') {
+                const data = await invoke<VaultEntry[]>('get_entries');
                 setAllEntries(data);
             }
+            setLoadError(null);
         } catch (e) {
             console.error(e);
+            setLoadError(String(e));
+            toast.error(translations[useAppStore.getState().language].dashboard.load_failed);
         } finally {
             setLoading(false);
         }
     }, [view]);
 
-    const copyToClipboard = useCallback(async (text: string, label: string) => {
-        try {
-            await writeText(text);
-            toast.success(`${label} copied`, { duration: 1500 });
-            if (clipboardClearDuration > 0) {
-                setTimeout(async () => {
-                    try { await writeText(""); } catch { }
-                }, clipboardClearDuration);
-            }
-        } catch (err) {
-            console.error('Failed to copy', err);
-            toast.error(`Failed to copy ${label}`);
-        }
-    }, [clipboardClearDuration]);
-
-    const copyPasswordById = useCallback(async (id: string) => {
-        try {
-            const detail: any = await invoke("get_entry", { id });
-            if (detail?.password_decrypted) await copyToClipboard(detail.password_decrypted, "Password");
-        } catch (err) {
-            console.error(err);
-            toast.error("Failed to fetch password");
-        }
-    }, [copyToClipboard]);
-
-    const copyTOTPById = useCallback(async (id: string) => {
-        try {
-            const detail: any = await invoke("get_entry", { id });
-            if (detail?.totp_secret_decrypted) {
-                const totp = new OTPAuth.TOTP({
-                    secret: OTPAuth.Secret.fromBase32(detail.totp_secret_decrypted),
-                    algorithm: 'SHA1', digits: 6, period: 30
+    const copyToClipboard = useCallback(
+        async (text: string, label: string) => {
+            try {
+                await copyToClipboardSafely(text, clipboardClearDuration);
+                toast.success(t.dashboard.toast_copied.replace('{label}', label), {
+                    duration: 1500,
                 });
-                await copyToClipboard(totp.generate(), "2FA Code");
-            } else {
-                toast.info("No 2FA configured for this entry");
+            } catch (err) {
+                console.error('Failed to copy', err);
+                toast.error(t.dashboard.toast_copy_failed.replace('{label}', label));
             }
-        } catch (err) {
-            console.error(err);
-            toast.error("Failed to generate 2FA code");
-        }
-    }, [copyToClipboard]);
+        },
+        [clipboardClearDuration, t]
+    );
+
+    const copyPasswordById = useCallback(
+        async (id: string) => {
+            try {
+                const detail: any = await invoke('get_entry', { id });
+                if (detail?.password_decrypted)
+                    await copyToClipboard(detail.password_decrypted, t.dashboard.label_password);
+            } catch (err) {
+                console.error(err);
+                toast.error(t.dashboard.toast_fetch_password_failed);
+            }
+        },
+        [copyToClipboard, t]
+    );
+
+    const copyTOTPById = useCallback(
+        async (id: string) => {
+            try {
+                const detail: any = await invoke('get_entry', { id });
+                if (detail?.totp_secret_decrypted) {
+                    const totp = new OTPAuth.TOTP({
+                        secret: OTPAuth.Secret.fromBase32(detail.totp_secret_decrypted),
+                        algorithm: 'SHA1',
+                        digits: 6,
+                        period: 30,
+                    });
+                    await copyToClipboard(totp.generate(), t.dashboard.label_totp);
+                } else {
+                    toast.info(t.dashboard.toast_no_totp);
+                }
+            } catch (err) {
+                console.error(err);
+                toast.error(t.dashboard.toast_totp_failed);
+            }
+        },
+        [copyToClipboard, t]
+    );
 
     useEffect(() => {
         if (isListView) fetchData();
     }, [view, refreshTick, fetchData, isListView]);
 
     const baseList = useMemo(() => {
-        if (view === "trash") return allTrash;
-        if (view === "favorites") return allEntries.filter(e => e.is_favorite);
-        if (selectedCategory) return allEntries.filter(e => e.category === selectedCategory);
+        if (view === 'trash') return allTrash;
+        if (view === 'favorites') return allEntries.filter((e) => e.is_favorite);
+        if (selectedCategory)
+            return allEntries.filter((e) => (e.category || 'login') === selectedCategory);
         return allEntries;
     }, [view, allEntries, allTrash, selectedCategory]);
 
@@ -125,7 +154,7 @@ export default function Dashboard() {
 
     const currentList = useMemo(() => {
         if (searchQuery) {
-            return fuse.search(searchQuery).map(r => r.item);
+            return fuse.search(searchQuery).map((r) => r.item);
         }
         if (sortMode === 'alpha') {
             return [...baseList].sort((a, b) =>
@@ -159,8 +188,7 @@ export default function Dashboard() {
     // `row` items equals their position in `currentList` so keyboard nav and
     // highlightedIndex semantics stay unchanged.
     type FlatItem =
-        | { kind: 'header'; letter: string }
-        | { kind: 'row'; entry: VaultEntry; rowIdx: number };
+        { kind: 'header'; letter: string } | { kind: 'row'; entry: VaultEntry; rowIdx: number };
     const flatItems = useMemo<FlatItem[]>(() => {
         if (groupedList) {
             const out: FlatItem[] = [];
@@ -191,7 +219,9 @@ export default function Dashboard() {
         overscan: 8,
     });
 
-    useEffect(() => { setHighlightedIndex(0); }, [view, selectedCategory, searchQuery]);
+    useEffect(() => {
+        setHighlightedIndex(0);
+    }, [view, selectedCategory, searchQuery]);
 
     useEffect(() => {
         if (highlightedIndex >= currentList.length) {
@@ -214,11 +244,21 @@ export default function Dashboard() {
             const cmdOrCtrl = e.metaKey || e.ctrlKey;
             const key = e.key.toLowerCase();
 
+            // Shortcuts must not hijack normal typing. Inside an editable field
+            // only the search shortcut and Escape are honoured.
+            const eventTarget = e.target as HTMLElement | null;
+            const isEditable =
+                !!eventTarget &&
+                (eventTarget.tagName === 'INPUT' ||
+                    eventTarget.tagName === 'TEXTAREA' ||
+                    eventTarget.tagName === 'SELECT' ||
+                    eventTarget.isContentEditable);
+
             if (cmdOrCtrl && (key === 'k' || key === 'f')) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (!isListView) {
-                    setView("list");
+                    setView('list');
                     setSelectedId(null);
                 }
                 requestAnimationFrame(() => {
@@ -227,9 +267,11 @@ export default function Dashboard() {
                 });
                 return;
             }
+            if (isEditable && e.key !== 'Escape') return;
+
             if (cmdOrCtrl && key === 'n') {
                 e.preventDefault();
-                if (view !== "trash") setView("create");
+                if (view !== 'trash') setView('create');
                 return;
             }
 
@@ -242,20 +284,20 @@ export default function Dashboard() {
                 e.preventDefault();
                 if (key === 'c') copyPasswordById(target.id);
                 else if (key === 'b') {
-                    if (target.username) copyToClipboard(target.username, "Username");
-                    else toast.info("No username for this entry");
-                }
-                else copyTOTPById(target.id);
+                    if (target.username)
+                        copyToClipboard(target.username, t.dashboard.label_username);
+                    else toast.info(t.dashboard.toast_no_username);
+                } else copyTOTPById(target.id);
                 return;
             }
             if (e.key === 'Escape') {
                 if (selectedId) {
                     setSelectedId(null);
-                    setView("list");
-                } else if (view === "create" || view === "settings" || view === "favorites") {
-                    setView("list");
+                    setView('list');
+                } else if (view === 'create' || view === 'settings' || view === 'favorites') {
+                    setView('list');
                 } else if (searchQuery) {
-                    setSearchQuery("");
+                    setSearchQuery('');
                 }
                 return;
             }
@@ -263,12 +305,12 @@ export default function Dashboard() {
             if (isListView && !selectedId && !cmdOrCtrl) {
                 if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    setHighlightedIndex(i => Math.min(currentList.length - 1, i + 1));
+                    setHighlightedIndex((i) => Math.min(currentList.length - 1, i + 1));
                     return;
                 }
                 if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    setHighlightedIndex(i => Math.max(0, i - 1));
+                    setHighlightedIndex((i) => Math.max(0, i - 1));
                     return;
                 }
                 if (e.key === 'Enter') {
@@ -276,7 +318,7 @@ export default function Dashboard() {
                     if (target) {
                         e.preventDefault();
                         setSelectedId(target.id);
-                        setView("detail");
+                        setView('detail');
                     }
                     return;
                 }
@@ -284,7 +326,18 @@ export default function Dashboard() {
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [view, selectedId, searchQuery, isListView, currentList, highlightedIndex, copyPasswordById, copyTOTPById]);
+    }, [
+        view,
+        selectedId,
+        searchQuery,
+        isListView,
+        currentList,
+        highlightedIndex,
+        copyPasswordById,
+        copyTOTPById,
+        copyToClipboard,
+        t,
+    ]);
 
     const counts = useMemo(() => {
         const byCategory: Record<string, number> = {};
@@ -297,38 +350,75 @@ export default function Dashboard() {
         return { total: allEntries.length, favs, byCategory };
     }, [allEntries]);
 
-    const triggerRefresh = useCallback(() => setRefreshTick(t => t + 1), []);
+    const triggerRefresh = useCallback(() => setRefreshTick((t) => t + 1), []);
 
     const handleLogout = async () => {
-        try { await invoke("logout"); } catch (e) { console.error("Logout failed", e); }
+        try {
+            await invoke('logout');
+        } catch (e) {
+            console.error('Logout failed', e);
+        }
         setAuthenticated(false);
     };
 
-    const handleCopyUsername = (e: React.MouseEvent, username: string) => { e.stopPropagation(); copyToClipboard(username, "Username"); };
-    const handleCopyURL = (e: React.MouseEvent, url: string) => { e.stopPropagation(); copyToClipboard(url, "URL"); };
-    const handleCopyPassword = (e: React.MouseEvent, id: string) => { e.stopPropagation(); copyPasswordById(id); };
-    const handleCopyTOTP = (e: React.MouseEvent, id: string) => { e.stopPropagation(); copyTOTPById(id); };
+    const handleCopyUsername = (e: React.MouseEvent, username: string) => {
+        e.stopPropagation();
+        copyToClipboard(username, t.dashboard.label_username);
+    };
+    const handleCopyURL = (e: React.MouseEvent, url: string) => {
+        e.stopPropagation();
+        copyToClipboard(url, t.dashboard.label_url);
+    };
+    const handleCopyPassword = (e: React.MouseEvent, id: string) => {
+        e.stopPropagation();
+        copyPasswordById(id);
+    };
+    const handleCopyTOTP = (e: React.MouseEvent, id: string) => {
+        e.stopPropagation();
+        copyTOTPById(id);
+    };
 
-    const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+    const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
 
     const navBtn = (active: boolean, danger = false) =>
         cn(
-            "w-full flex items-center justify-between h-7 rounded-md px-2 text-[13px] gap-2 transition-colors",
+            'w-full flex items-center justify-between h-7 rounded-md px-2 text-[13px] gap-2 transition-colors',
             active
                 ? danger
-                    ? "bg-destructive/12 text-destructive font-medium"
-                    : "bg-brand-soft text-brand font-medium"
-                : "text-muted-foreground hover:text-foreground hover:bg-accent/70"
+                    ? 'bg-destructive/12 text-destructive font-medium'
+                    : 'bg-brand-soft text-brand font-medium'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/70'
         );
 
-    const NavItem = ({ icon: Icon, label, count, active, danger, onClick }: { icon: any; label: string; count?: number; active: boolean; danger?: boolean; onClick: () => void }) => (
+    const NavItem = ({
+        icon: Icon,
+        label,
+        count,
+        active,
+        danger,
+        onClick,
+    }: {
+        icon: any;
+        label: string;
+        count?: number;
+        active: boolean;
+        danger?: boolean;
+        onClick: () => void;
+    }) => (
         <button className={navBtn(active, danger)} onClick={onClick}>
             <span className="flex items-center gap-2 min-w-0">
                 <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{label}</span>
             </span>
             {count !== undefined && count > 0 && (
-                <span className={cn("text-[11px] font-mono tabular-nums shrink-0", active ? "" : "text-muted-foreground/70")}>{count}</span>
+                <span
+                    className={cn(
+                        'text-[11px] font-mono tabular-nums shrink-0',
+                        active ? '' : 'text-muted-foreground/70'
+                    )}
+                >
+                    {count}
+                </span>
             )}
         </button>
     );
@@ -340,19 +430,50 @@ export default function Dashboard() {
 
                 <div className="flex-1 px-2.5 overflow-y-auto pb-2">
                     <div className="space-y-px">
-                        <NavItem icon={Inbox} label={t.sidebar.all_items} count={counts.total} active={view === "list" && !selectedCategory} onClick={() => { setView("list"); setSelectedCategory(null); setSelectedId(null); }} />
-                        <NavItem icon={Star} label={t.sidebar.favorites} count={counts.favs} active={view === "favorites"} onClick={() => { setView("favorites"); setSelectedCategory(null); setSelectedId(null); }} />
-                        <NavItem icon={Trash2} label={t.sidebar.trash} active={view === "trash"} danger onClick={() => { setView("trash"); setSelectedId(null); }} />
+                        <NavItem
+                            icon={Inbox}
+                            label={t.sidebar.all_items}
+                            count={counts.total}
+                            active={view === 'list' && !selectedCategory}
+                            onClick={() => {
+                                setView('list');
+                                setSelectedCategory(null);
+                                setSelectedId(null);
+                            }}
+                        />
+                        <NavItem
+                            icon={Star}
+                            label={t.sidebar.favorites}
+                            count={counts.favs}
+                            active={view === 'favorites'}
+                            onClick={() => {
+                                setView('favorites');
+                                setSelectedCategory(null);
+                                setSelectedId(null);
+                            }}
+                        />
+                        <NavItem
+                            icon={Trash2}
+                            label={t.sidebar.trash}
+                            active={view === 'trash'}
+                            danger
+                            onClick={() => {
+                                setView('trash');
+                                setSelectedId(null);
+                            }}
+                        />
                     </div>
 
                     <div className="mt-5">
-                        <div className="px-2 mb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">{t.sidebar.categories}</div>
+                        <div className="px-2 mb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                            {t.sidebar.categories}
+                        </div>
                         <div className="space-y-px">
-                            {CATEGORIES.map(cat => {
+                            {CATEGORIES.map((cat) => {
                                 const Icon = cat.icon;
                                 // @ts-ignore
                                 const label = t.create[cat.labelKey];
-                                const active = selectedCategory === cat.id && view === "list";
+                                const active = selectedCategory === cat.id && view === 'list';
                                 return (
                                     <NavItem
                                         key={cat.id}
@@ -360,7 +481,11 @@ export default function Dashboard() {
                                         label={label}
                                         count={counts.byCategory[cat.id]}
                                         active={active}
-                                        onClick={() => { setSelectedCategory(cat.id); setView("list"); setSelectedId(null); }}
+                                        onClick={() => {
+                                            setSelectedCategory(cat.id);
+                                            setView('list');
+                                            setSelectedId(null);
+                                        }}
                                     />
                                 );
                             })}
@@ -369,8 +494,22 @@ export default function Dashboard() {
                 </div>
 
                 <div className="px-2.5 py-2 border-t border-border space-y-px">
-                    <NavItem icon={SettingsIcon} label={t.sidebar.settings} active={view === "settings"} onClick={() => { setView("settings"); setSelectedId(null); }} />
-                    <button className={cn(navBtn(false), "hover:text-destructive hover:bg-destructive/10")} onClick={handleLogout}>
+                    <NavItem
+                        icon={SettingsIcon}
+                        label={t.sidebar.settings}
+                        active={view === 'settings'}
+                        onClick={() => {
+                            setView('settings');
+                            setSelectedId(null);
+                        }}
+                    />
+                    <button
+                        className={cn(
+                            navBtn(false),
+                            'hover:text-destructive hover:bg-destructive/10'
+                        )}
+                        onClick={handleLogout}
+                    >
                         <span className="flex items-center gap-2 min-w-0">
                             <LogOut className="h-3.5 w-3.5 shrink-0" />
                             <span className="truncate">{t.sidebar.lock_vault}</span>
@@ -385,32 +524,44 @@ export default function Dashboard() {
 
                     <div className="flex items-baseline gap-2 relative z-10 pointer-events-none">
                         <h1 className="text-[15px] font-semibold tracking-tight text-foreground pointer-events-auto">
-                            {view === "list" && !selectedCategory && t.dashboard.header_all}
-                            {view === "list" && selectedCategory && (() => {
-                                const cat = CATEGORIES.find(c => c.id === selectedCategory);
-                                // @ts-ignore
-                                return cat ? t.create[cat.labelKey] : "";
-                            })()}
-                            {view === "favorites" && t.dashboard.header_favorites}
-                            {view === "trash" && t.dashboard.header_trash}
-                            {view === "create" && t.dashboard.header_new}
-                            {view === "detail" && t.dashboard.header_detail}
-                            {view === "settings" && t.dashboard.header_settings}
+                            {view === 'list' && !selectedCategory && t.dashboard.header_all}
+                            {view === 'list' &&
+                                selectedCategory &&
+                                (() => {
+                                    const cat = CATEGORIES.find((c) => c.id === selectedCategory);
+                                    // @ts-ignore
+                                    return cat ? t.create[cat.labelKey] : '';
+                                })()}
+                            {view === 'favorites' && t.dashboard.header_favorites}
+                            {view === 'trash' && t.dashboard.header_trash}
+                            {view === 'create' && t.dashboard.header_new}
+                            {view === 'detail' && t.dashboard.header_detail}
+                            {view === 'settings' && t.dashboard.header_settings}
                         </h1>
                     </div>
 
                     <div className="flex items-center gap-2 relative z-10">
-                        {(view === "list" || view === "favorites") && (
+                        {(view === 'list' || view === 'favorites') && (
                             <button
                                 type="button"
-                                onClick={() => setSortMode(sortMode === 'alpha' ? 'recent' : 'alpha')}
+                                onClick={() =>
+                                    setSortMode(sortMode === 'alpha' ? 'recent' : 'alpha')
+                                }
                                 className="h-8 w-8 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                                title={sortMode === 'alpha' ? t.dashboard.sort_alpha : t.dashboard.sort_recent}
+                                title={
+                                    sortMode === 'alpha'
+                                        ? t.dashboard.sort_alpha
+                                        : t.dashboard.sort_recent
+                                }
                             >
-                                {sortMode === 'alpha' ? <ArrowDownAZ className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+                                {sortMode === 'alpha' ? (
+                                    <ArrowDownAZ className="h-3.5 w-3.5" />
+                                ) : (
+                                    <Clock className="h-3.5 w-3.5" />
+                                )}
                             </button>
                         )}
-                        {(view === "list" || view === "favorites" || view === "trash") && (
+                        {(view === 'list' || view === 'favorites' || view === 'trash') && (
                             <div className="relative">
                                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground/60" />
                                 <Input
@@ -418,18 +569,18 @@ export default function Dashboard() {
                                     placeholder={t.dashboard.search_placeholder}
                                     className="w-56 pl-8 pr-12 h-8 text-[13px] bg-muted/60 border-transparent focus-visible:bg-background focus-visible:border-border"
                                     value={searchQuery}
-                                    onChange={e => setSearchQuery(e.target.value)}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
                                 />
                                 <kbd className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground/70 pointer-events-none font-mono tracking-tight">
-                                    {isMac ? "⌘K" : "Ctrl K"}
+                                    {isMac ? '⌘K' : 'Ctrl K'}
                                 </kbd>
                             </div>
                         )}
                         <Button
                             size="sm"
                             className="h-8 px-3 text-[12.5px]"
-                            onClick={() => setView("create")}
-                            disabled={view === "create" || view === "trash"}
+                            onClick={() => setView('create')}
+                            disabled={view === 'create' || view === 'trash'}
                             title="⌘N"
                         >
                             <Plus className="mr-1 h-3.5 w-3.5" /> {t.dashboard.button_new}
@@ -437,9 +588,33 @@ export default function Dashboard() {
                     </div>
                 </header>
 
-                <div ref={scrollParentRef} className={cn("flex-1 overflow-auto", groupedList && "scroll-pt-7")}>
+                {loadError && (
+                    <div className="flex items-center justify-between gap-3 px-5 py-2 border-b border-destructive/25 bg-destructive/8 shrink-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                            <AlertTriangle className="h-3.5 w-3.5 text-destructive shrink-0" />
+                            <span className="text-[12px] text-destructive truncate">
+                                {t.dashboard.load_failed}
+                            </span>
+                            <span className="text-[11px] text-muted-foreground font-mono truncate hidden sm:inline">
+                                {loadError}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            className="text-[11.5px] text-destructive hover:underline shrink-0"
+                            onClick={() => fetchData()}
+                        >
+                            {t.dashboard.load_retry}
+                        </button>
+                    </div>
+                )}
+
+                <div
+                    ref={scrollParentRef}
+                    className={cn('flex-1 overflow-auto', groupedList && 'scroll-pt-7')}
+                >
                     <AnimatePresence mode="wait">
-                        {(view === "list" || view === "favorites" || view === "trash") && (
+                        {(view === 'list' || view === 'favorites' || view === 'trash') && (
                             <motion.div
                                 key="list"
                                 initial={{ opacity: 0 }}
@@ -455,11 +630,16 @@ export default function Dashboard() {
                                         return (
                                             <div
                                                 className={cn(
-                                                    "group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50",
-                                                    isHighlighted ? "bg-accent" : "hover:bg-muted/60"
+                                                    'group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50',
+                                                    isHighlighted
+                                                        ? 'bg-accent'
+                                                        : 'hover:bg-muted/60'
                                                 )}
                                                 onMouseEnter={() => setHighlightedIndex(flatIdx)}
-                                                onClick={() => { setSelectedId(entry.id); setView("detail"); }}
+                                                onClick={() => {
+                                                    setSelectedId(entry.id);
+                                                    setView('detail');
+                                                }}
                                             >
                                                 <div
                                                     className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-[12px] font-semibold mr-3"
@@ -469,10 +649,14 @@ export default function Dashboard() {
                                                 </div>
 
                                                 <div className="flex-1 min-w-0 flex items-baseline gap-2">
-                                                    <span className="text-[13.5px] font-medium text-foreground truncate">{entry.title}</span>
-                                                    {entry.is_favorite && <Star className="h-3 w-3 text-brand fill-brand shrink-0 self-center" />}
+                                                    <span className="text-[13.5px] font-medium text-foreground truncate">
+                                                        {entry.title}
+                                                    </span>
+                                                    {entry.is_favorite && (
+                                                        <Star className="h-3 w-3 text-brand fill-brand shrink-0 self-center" />
+                                                    )}
                                                     <span className="text-[12.5px] text-muted-foreground truncate flex-1">
-                                                        {entry.username || entry.url || ""}
+                                                        {entry.username || entry.url || ''}
                                                     </span>
                                                 </div>
 
@@ -485,8 +669,16 @@ export default function Dashboard() {
                                                         <button
                                                             type="button"
                                                             className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                            onClick={(e) => handleCopyUsername(e, entry.username!)}
-                                                            title={t.dashboard?.copy_username || "Copy Username"}
+                                                            onClick={(e) =>
+                                                                handleCopyUsername(
+                                                                    e,
+                                                                    entry.username!
+                                                                )
+                                                            }
+                                                            title={
+                                                                t.dashboard?.copy_username ||
+                                                                'Copy Username'
+                                                            }
                                                         >
                                                             <User className="h-3.5 w-3.5" />
                                                         </button>
@@ -494,8 +686,13 @@ export default function Dashboard() {
                                                     <button
                                                         type="button"
                                                         className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                        onClick={(e) => handleCopyPassword(e, entry.id)}
-                                                        title={t.dashboard?.copy_password || "Copy Password"}
+                                                        onClick={(e) =>
+                                                            handleCopyPassword(e, entry.id)
+                                                        }
+                                                        title={
+                                                            t.dashboard?.copy_password ||
+                                                            'Copy Password'
+                                                        }
                                                     >
                                                         <Key className="h-3.5 w-3.5" />
                                                     </button>
@@ -503,7 +700,7 @@ export default function Dashboard() {
                                                         type="button"
                                                         className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
                                                         onClick={(e) => handleCopyTOTP(e, entry.id)}
-                                                        title={t.dashboard?.copy_totp || "Copy 2FA"}
+                                                        title={t.dashboard?.copy_totp || 'Copy 2FA'}
                                                     >
                                                         <Smartphone className="h-3.5 w-3.5" />
                                                     </button>
@@ -511,8 +708,12 @@ export default function Dashboard() {
                                                         <button
                                                             type="button"
                                                             className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                            onClick={(e) => handleCopyURL(e, entry.url!)}
-                                                            title={t.dashboard?.copy_url || "Copy URL"}
+                                                            onClick={(e) =>
+                                                                handleCopyURL(e, entry.url!)
+                                                            }
+                                                            title={
+                                                                t.dashboard?.copy_url || 'Copy URL'
+                                                            }
                                                         >
                                                             <Copy className="h-3.5 w-3.5" />
                                                         </button>
@@ -525,7 +726,13 @@ export default function Dashboard() {
                                     const virtualItems = rowVirtualizer.getVirtualItems();
                                     const totalSize = rowVirtualizer.getTotalSize();
                                     return (
-                                        <div style={{ height: totalSize, position: 'relative', width: '100%' }}>
+                                        <div
+                                            style={{
+                                                height: totalSize,
+                                                position: 'relative',
+                                                width: '100%',
+                                            }}
+                                        >
                                             {virtualItems.map((vi) => {
                                                 const item = flatItems[vi.index];
                                                 if (!item) return null;
@@ -534,8 +741,15 @@ export default function Dashboard() {
                                                         key={vi.key}
                                                         ref={(el) => {
                                                             if (item.kind === 'row') {
-                                                                if (el) rowRefs.current.set(item.rowIdx, el);
-                                                                else rowRefs.current.delete(item.rowIdx);
+                                                                if (el)
+                                                                    rowRefs.current.set(
+                                                                        item.rowIdx,
+                                                                        el
+                                                                    );
+                                                                else
+                                                                    rowRefs.current.delete(
+                                                                        item.rowIdx
+                                                                    );
                                                             }
                                                             rowVirtualizer.measureElement(el);
                                                         }}
@@ -564,15 +778,23 @@ export default function Dashboard() {
                                 {currentList.length === 0 && !loading && (
                                     <div className="flex flex-col items-center justify-center py-24 text-muted-foreground">
                                         <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center mb-3">
-                                            {view === "trash" ? <Trash2 className="h-4 w-4 text-muted-foreground/60" /> : <Inbox className="h-4 w-4 text-muted-foreground/60" />}
+                                            {view === 'trash' ? (
+                                                <Trash2 className="h-4 w-4 text-muted-foreground/60" />
+                                            ) : (
+                                                <Inbox className="h-4 w-4 text-muted-foreground/60" />
+                                            )}
                                         </div>
-                                        <p className="text-[13px]">{view === "trash" ? t.dashboard.empty_trash : t.dashboard.no_items}</p>
+                                        <p className="text-[13px]">
+                                            {view === 'trash'
+                                                ? t.dashboard.empty_trash
+                                                : t.dashboard.no_items}
+                                        </p>
                                     </div>
                                 )}
                             </motion.div>
                         )}
 
-                        {view === "create" && (
+                        {view === 'create' && (
                             <motion.div
                                 key="create"
                                 initial={{ opacity: 0 }}
@@ -581,11 +803,17 @@ export default function Dashboard() {
                                 transition={{ duration: 0.12 }}
                                 className="max-w-xl mx-auto px-6 py-6"
                             >
-                                <CreateEntry onBack={() => setView("list")} onSuccess={() => { triggerRefresh(); setView("list"); }} />
+                                <CreateEntry
+                                    onBack={() => setView('list')}
+                                    onSuccess={() => {
+                                        triggerRefresh();
+                                        setView('list');
+                                    }}
+                                />
                             </motion.div>
                         )}
 
-                        {view === "detail" && selectedId && (
+                        {view === 'detail' && selectedId && (
                             <motion.div
                                 key="detail"
                                 initial={{ opacity: 0 }}
@@ -596,13 +824,21 @@ export default function Dashboard() {
                             >
                                 <EntryDetail
                                     id={selectedId}
-                                    onBack={() => { triggerRefresh(); setSelectedId(null); setView("list"); }}
-                                    onDelete={() => { triggerRefresh(); setSelectedId(null); setView("list"); }}
+                                    onBack={() => {
+                                        triggerRefresh();
+                                        setSelectedId(null);
+                                        setView('list');
+                                    }}
+                                    onDelete={() => {
+                                        triggerRefresh();
+                                        setSelectedId(null);
+                                        setView('list');
+                                    }}
                                 />
                             </motion.div>
                         )}
 
-                        {view === "settings" && (
+                        {view === 'settings' && (
                             <motion.div
                                 key="settings"
                                 initial={{ opacity: 0 }}

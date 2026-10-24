@@ -30,12 +30,24 @@ export function generatePassword(options: PasswordOptions = defaultOptions): str
 
     if (chars.length === 0) return '';
 
+    // Rejection sampling: `random % n` is biased whenever n does not divide
+    // 2^32 evenly (which is almost always), so values in the short tail get
+    // picked more often. Discard anything at or above the largest multiple of
+    // `n` that fits in a uint32 and draw again instead.
+    const n = chars.length;
+    const limit = Math.floor(0x100000000 / n) * n;
     let password = '';
-    const array = new Uint32Array(options.length);
-    crypto.getRandomValues(array);
+    const buffer = new Uint32Array(Math.max(8, options.length));
+    let cursor = buffer.length;
 
-    for (let i = 0; i < options.length; i++) {
-        password += chars[array[i] % chars.length];
+    while (password.length < options.length) {
+        if (cursor >= buffer.length) {
+            crypto.getRandomValues(buffer);
+            cursor = 0;
+        }
+        const value = buffer[cursor++];
+        if (value >= limit) continue;
+        password += chars[value % n];
     }
 
     return password;

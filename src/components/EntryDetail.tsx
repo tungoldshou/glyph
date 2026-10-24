@@ -1,19 +1,35 @@
-import { useEffect, useState, useCallback, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { ArrowLeft, Copy, Eye, EyeOff, Trash2, Loader2, Edit3, Save, X, Wand2, Star, RotateCcw, ExternalLink, ArrowBigUp } from "lucide-react";
-import { useAppStore } from "../store";
-import { translations } from "@/lib/i18n";
-import * as OTPAuth from "otpauth";
-import { toast } from "sonner";
-import PasswordGenerator from "./PasswordGenerator";
-import { checkPasswordStrength } from "@/lib/password";
-import CategorySelector from "./CategorySelector";
-import { cn } from "@/lib/utils";
-import { createPortal } from "react-dom";
-import { useCapsLock } from "@/hooks/useCapsLock";
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+    ArrowLeft,
+    Copy,
+    Eye,
+    EyeOff,
+    Trash2,
+    Loader2,
+    Edit3,
+    Save,
+    X,
+    Wand2,
+    Star,
+    RotateCcw,
+    ExternalLink,
+    ArrowBigUp,
+} from 'lucide-react';
+import { useAppStore } from '../store';
+import { translations } from '@/lib/i18n';
+import * as OTPAuth from 'otpauth';
+import { toast } from 'sonner';
+import PasswordGenerator from './PasswordGenerator';
+import { checkPasswordStrength } from '@/lib/password';
+import { copyToClipboardSafely } from '@/lib/clipboard';
+import CategorySelector from './CategorySelector';
+import { cn } from '@/lib/utils';
+import { createPortal } from 'react-dom';
+import { useCapsLock } from '@/hooks/useCapsLock';
 
 interface EntryDetailProps {
     id: string;
@@ -32,13 +48,37 @@ interface DetailData {
     category?: string;
     is_favorite: boolean;
     deleted_at: string | null;
+    created_at?: string | null;
     updated_at: string;
+}
+
+const EMPTY_EDIT_FORM = {
+    title: '',
+    username: '',
+    password: '',
+    url: '',
+    notes: '',
+    totpSecret: '',
+    category: 'login',
+    isFavorite: false,
+};
+
+const SAFE_URL_PROTOCOLS = ['http:', 'https:', 'mailto:'];
+
+/** Backend timestamps are RFC3339; fall back to the raw value if parsing fails. */
+function formatTimestamp(value?: string | null): string {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString();
 }
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
     return (
         <div className="mb-5">
-            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">{title}</h3>
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">
+                {title}
+            </h3>
             <div className="border border-border rounded-lg bg-panel overflow-hidden">
                 {children}
             </div>
@@ -46,7 +86,15 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
     );
 }
 
-function Field({ label, children, actions }: { label: string; children: React.ReactNode; actions?: React.ReactNode }) {
+function Field({
+    label,
+    children,
+    actions,
+}: {
+    label: string;
+    children: React.ReactNode;
+    actions?: React.ReactNode;
+}) {
     return (
         <div className="group flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
             <div className="w-20 shrink-0 text-[12px] text-muted-foreground">{label}</div>
@@ -63,15 +111,12 @@ function Field({ label, children, actions }: { label: string; children: React.Re
 export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) {
     const [data, setData] = useState<DetailData | null>(null);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState("");
+    const [error, setError] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [deleteConfirm, setDeleteConfirm] = useState(false);
 
     const [isEditing, setIsEditing] = useState(false);
-    const [editForm, setEditForm] = useState({
-        title: "", username: "", password: "", url: "", notes: "",
-        totpSecret: "", category: "login", isFavorite: false
-    });
+    const [editForm, setEditForm] = useState(EMPTY_EDIT_FORM);
     const [saving, setSaving] = useState(false);
     const [showGenerator, setShowGenerator] = useState(false);
     const generatorBtnRef = useRef<HTMLButtonElement>(null);
@@ -85,7 +130,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         setShowGenerator(!showGenerator);
     };
 
-    const [totpCode, setTotpCode] = useState("");
+    const [totpCode, setTotpCode] = useState('');
     const [totpProgress, setTotpProgress] = useState(0);
 
     const language = useAppStore((state) => state.language);
@@ -95,18 +140,8 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
 
     const fetchDetail = useCallback(async () => {
         try {
-            const res = await invoke<DetailData>("get_entry", { id });
+            const res = await invoke<DetailData>('get_entry', { id });
             setData(res);
-            setEditForm({
-                title: res.title,
-                username: res.username || "",
-                password: res.password_decrypted,
-                url: res.url || "",
-                notes: res.notes_decrypted || "",
-                totpSecret: res.totp_secret_decrypted || "",
-                category: res.category || "login",
-                isFavorite: res.is_favorite
-            });
         } catch (e) {
             setError(String(e));
         } finally {
@@ -114,68 +149,147 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         }
     }, [id]);
 
-    useEffect(() => { fetchDetail(); }, [fetchDetail]);
+    useEffect(() => {
+        fetchDetail();
+    }, [fetchDetail]);
+
+    // The decrypted password only lives in component state while the user is
+    // actually editing — otherwise the plaintext would sit in memory for the
+    // whole lifetime of the detail view.
+    const startEditing = () => {
+        if (!data) return;
+        setEditForm({
+            title: data.title,
+            username: data.username || '',
+            password: data.password_decrypted,
+            url: data.url || '',
+            notes: data.notes_decrypted || '',
+            totpSecret: data.totp_secret_decrypted || '',
+            category: data.category || 'login',
+            isFavorite: data.is_favorite,
+        });
+        setIsEditing(true);
+    };
+
+    const cancelEditing = () => {
+        setIsEditing(false);
+        setEditForm(EMPTY_EDIT_FORM);
+        setShowGenerator(false);
+    };
+
+    // Build the TOTP object once per secret instead of once per second, and
+    // keep the progress bar in its own state so the code only recomputes when
+    // the time step actually rolls over.
+    const totp = useMemo(() => {
+        const secret = data?.totp_secret_decrypted;
+        if (!secret) return null;
+        try {
+            return new OTPAuth.TOTP({
+                algorithm: 'SHA1',
+                digits: 6,
+                period: 30,
+                secret: OTPAuth.Secret.fromBase32(secret.replace(/\s/g, '').toUpperCase()),
+            });
+        } catch (err) {
+            console.error('TOTP Error', err);
+            return null;
+        }
+    }, [data?.totp_secret_decrypted]);
 
     useEffect(() => {
-        if (!data?.totp_secret_decrypted) return;
-        const updateTOTP = () => {
-            try {
-                const secret = data.totp_secret_decrypted!.replace(/\s/g, '').toUpperCase();
-                const totp = new OTPAuth.TOTP({
-                    algorithm: 'SHA1', digits: 6, period: 30,
-                    secret: OTPAuth.Secret.fromBase32(secret)
-                });
-                setTotpCode(totp.generate());
-                const progress = ((Date.now() / 1000) % 30) / 30;
-                setTotpProgress(1 - progress);
-            } catch (err) {
-                console.error("TOTP Error", err);
-                setTotpCode("INVALID");
-            }
+        if (!data?.totp_secret_decrypted) {
+            setTotpCode('');
+            setTotpProgress(0);
+            return;
+        }
+        if (!totp) {
+            setTotpCode('INVALID');
+            setTotpProgress(0);
+            return;
+        }
+        const tick = () => {
+            const now = Date.now() / 1000;
+            const period = totp.period || 30;
+            const elapsed = now % period;
+            setTotpProgress(1 - elapsed / period);
+            // Only regenerate when the 30s window actually changes.
+            setTotpCode((prev) => {
+                try {
+                    const next = totp.generate();
+                    return next === prev ? prev : next;
+                } catch (err) {
+                    console.error('TOTP Error', err);
+                    return 'INVALID';
+                }
+            });
         };
-        updateTOTP();
-        const interval = setInterval(updateTOTP, 1000);
+        tick();
+        const interval = setInterval(tick, 1000);
         return () => clearInterval(interval);
-    }, [data?.totp_secret_decrypted]);
+    }, [data?.totp_secret_decrypted, totp]);
 
     const copyToClipboard = async (text: string) => {
         try {
-            await writeText(text);
+            await copyToClipboardSafely(text, clipboardClearDuration, () => {
+                toast.info(t.detail.toast_clipboard_cleared, { duration: 2000 });
+            });
             toast.success(t.detail.toast_copied, { duration: 1500 });
-            if (clipboardClearDuration > 0) {
-                setTimeout(async () => {
-                    try {
-                        await writeText("");
-                        toast.info(t.detail.toast_clipboard_cleared, { duration: 2000 });
-                    } catch { }
-                }, clipboardClearDuration);
-            }
         } catch (err) {
             console.error('Failed to copy to clipboard', err);
-            toast.error('Failed to copy');
+            toast.error(t.detail.toast_copy_failed);
+        }
+    };
+
+    const handleOpenUrl = async () => {
+        if (!data?.url) return;
+        let parsed: URL;
+        try {
+            parsed = new URL(data.url);
+        } catch {
+            // Allow bare domains like "example.com" by retrying with https://
+            try {
+                parsed = new URL(`https://${data.url}`);
+            } catch {
+                toast.error(t.detail.toast_open_failed);
+                return;
+            }
+        }
+        if (!SAFE_URL_PROTOCOLS.includes(parsed.protocol)) {
+            toast.error(t.detail.toast_open_blocked);
+            return;
+        }
+        try {
+            await openUrl(parsed.toString());
+        } catch (err) {
+            console.error('Failed to open URL', err);
+            toast.error(t.detail.toast_open_failed);
         }
     };
 
     const handleDelete = async () => {
         try {
-            if (data?.deleted_at) await invoke("permanent_delete_entry", { id });
-            else await invoke("delete_entry", { id });
+            if (data?.deleted_at) await invoke('permanent_delete_entry', { id });
+            else await invoke('delete_entry', { id });
             onDelete();
-        } catch (e) { setError(String(e)); }
+        } catch (e) {
+            setError(String(e));
+        }
     };
 
     const handleRestore = async () => {
         try {
-            await invoke("restore_entry", { id });
+            await invoke('restore_entry', { id });
             fetchDetail();
             onDelete();
-        } catch (e) { setError(String(e)); }
+        } catch (e) {
+            setError(String(e));
+        }
     };
 
     const handleSave = async () => {
         setSaving(true);
         try {
-            await invoke("update_entry", {
+            await invoke('update_entry', {
                 id,
                 payload: {
                     title: editForm.title,
@@ -185,30 +299,47 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     totpSecretClear: editForm.totpSecret || null,
                     url: editForm.url || null,
                     category: editForm.category,
-                    isFavorite: editForm.isFavorite
-                }
+                    isFavorite: editForm.isFavorite,
+                },
             });
             setIsEditing(false);
+            setEditForm(EMPTY_EDIT_FORM);
             fetchDetail();
-        } catch (e) { setError(String(e)); }
-        finally { setSaving(false); }
+        } catch (e) {
+            setError(String(e));
+        } finally {
+            setSaving(false);
+        }
     };
 
     const toggleFavorite = async () => {
         if (!data) return;
         const newVal = !data.is_favorite;
         setData({ ...data, is_favorite: newVal });
-        setEditForm({ ...editForm, isFavorite: newVal });
+        setEditForm((form) => ({ ...form, isFavorite: newVal }));
         try {
-            await invoke("toggle_favorite", { id, is_favorite: newVal });
+            // Tauri maps the Rust `is_favorite` parameter to `isFavorite` on the
+            // JS side — sending snake_case here silently made the call a no-op.
+            await invoke('toggle_favorite', { id, isFavorite: newVal });
         } catch (e) {
             console.error(e);
             setData({ ...data, is_favorite: !newVal });
+            setEditForm((form) => ({ ...form, isFavorite: !newVal }));
         }
     };
 
-    if (loading) return <div className="flex justify-center items-center h-full"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>;
-    if (error) return <div className="text-destructive p-4 text-[13px]">Error: {error}</div>;
+    if (loading)
+        return (
+            <div className="flex justify-center items-center h-full">
+                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+            </div>
+        );
+    if (error)
+        return (
+            <div className="text-destructive p-4 text-[13px]">
+                {t.common.error}: {error}
+            </div>
+        );
     if (!data) return null;
 
     const isTrash = !!data.deleted_at;
@@ -223,28 +354,40 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
 
             <div className="flex items-start justify-between mb-6 gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                    <Button variant="ghost" size="icon" onClick={onBack} className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1 shrink-0">
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={onBack}
+                        className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1 shrink-0"
+                    >
                         <ArrowLeft className="h-4 w-4" />
                     </Button>
 
                     {!isEditing ? (
                         <div className="flex items-center gap-2 min-w-0">
-                            <h2 className="text-[20px] font-semibold tracking-tight text-foreground truncate">{data.title}</h2>
+                            <h2 className="text-[20px] font-semibold tracking-tight text-foreground truncate">
+                                {data.title}
+                            </h2>
                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className={cn("h-7 w-7 text-muted-foreground hover:text-brand shrink-0", data.is_favorite && "text-brand")}
+                                className={cn(
+                                    'h-7 w-7 text-muted-foreground hover:text-brand shrink-0',
+                                    data.is_favorite && 'text-brand'
+                                )}
                                 onClick={toggleFavorite}
                             >
-                                <Star className={cn("h-4 w-4", data.is_favorite && "fill-current")} />
+                                <Star
+                                    className={cn('h-4 w-4', data.is_favorite && 'fill-current')}
+                                />
                             </Button>
                         </div>
                     ) : (
                         <Input
                             value={editForm.title}
-                            onChange={e => setEditForm({ ...editForm, title: e.target.value })}
+                            onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
                             className="h-9 w-80 text-[16px] font-semibold"
-                            placeholder="Title"
+                            placeholder={t.create.label_title}
                             autoFocus
                         />
                     )}
@@ -254,10 +397,14 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     {isEditing ? (
                         <>
                             <Button size="sm" onClick={handleSave} disabled={saving}>
-                                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
+                                {saving ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                                ) : (
+                                    <Save className="h-3.5 w-3.5 mr-1.5" />
+                                )}
                                 {t.create.button_save}
                             </Button>
-                            <Button variant="ghost" size="sm" onClick={() => setIsEditing(false)}>
+                            <Button variant="ghost" size="sm" onClick={cancelEditing}>
                                 <X className="h-3.5 w-3.5 mr-1.5" />
                                 {t.detail.button_cancel}
                             </Button>
@@ -265,64 +412,144 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     ) : !deleteConfirm ? (
                         <>
                             {isTrash ? (
-                                <Button variant="ghost" size="sm" onClick={handleRestore} className="gap-1.5">
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={handleRestore}
+                                    className="gap-1.5"
+                                >
                                     <RotateCcw className="h-3.5 w-3.5" />
                                     {t.detail.button_restore}
                                 </Button>
                             ) : (
-                                <Button variant="ghost" size="icon" onClick={() => setIsEditing(true)} className="h-8 w-8 text-muted-foreground hover:text-foreground" title="Edit">
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={startEditing}
+                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                    title={t.common.edit}
+                                >
                                     <Edit3 className="h-3.5 w-3.5" />
                                 </Button>
                             )}
-                            <Button variant="ghost" size="icon" onClick={() => setDeleteConfirm(true)} className="h-8 w-8 text-muted-foreground hover:text-destructive" title="Delete">
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => setDeleteConfirm(true)}
+                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                                title={t.common.delete}
+                            >
                                 <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                         </>
                     ) : (
                         <div className="flex items-center gap-2">
-                            <span className="text-[12px] text-destructive">{isTrash ? t.detail.confirm_permanent_delete : t.detail.confirm_delete}</span>
-                            <Button variant="destructive" size="sm" onClick={handleDelete} className="h-8 px-2.5 text-[12px]">{t.detail.button_delete}</Button>
-                            <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(false)} className="h-8 px-2 text-[12px]">{t.detail.button_cancel}</Button>
+                            <span className="text-[12px] text-destructive">
+                                {isTrash
+                                    ? t.detail.confirm_permanent_delete
+                                    : t.detail.confirm_delete}
+                            </span>
+                            <Button
+                                variant="destructive"
+                                size="sm"
+                                onClick={handleDelete}
+                                className="h-8 px-2.5 text-[12px]"
+                            >
+                                {t.detail.button_delete}
+                            </Button>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setDeleteConfirm(false)}
+                                className="h-8 px-2 text-[12px]"
+                            >
+                                {t.detail.button_cancel}
+                            </Button>
                         </div>
                     )}
                 </div>
             </div>
 
             <div className="flex-1 overflow-auto">
-                <Panel title={t.detail.section_credentials || "Login"}>
+                <Panel title={t.detail.section_credentials || 'Login'}>
                     <Field
                         label={t.detail.label_username}
-                        actions={!isEditing && data.username ? (
-                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.username!)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
-                                <Copy className="h-3.5 w-3.5" />
-                            </Button>
-                        ) : undefined}
+                        actions={
+                            !isEditing && data.username ? (
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => copyToClipboard(data.username!)}
+                                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                >
+                                    <Copy className="h-3.5 w-3.5" />
+                                </Button>
+                            ) : undefined
+                        }
                     >
                         {isEditing ? (
-                            <Input value={editForm.username} onChange={e => setEditForm({ ...editForm, username: e.target.value })} className="h-8" placeholder="Username" />
+                            <Input
+                                value={editForm.username}
+                                onChange={(e) =>
+                                    setEditForm({ ...editForm, username: e.target.value })
+                                }
+                                className="h-8"
+                                placeholder={t.create.label_username}
+                            />
                         ) : (
-                            <span className="truncate select-all block">{data.username || <span className="text-muted-foreground/60">—</span>}</span>
+                            <span className="truncate select-all block">
+                                {data.username || (
+                                    <span className="text-muted-foreground/60">—</span>
+                                )}
+                            </span>
                         )}
                     </Field>
 
                     <Field
                         label={t.detail.label_password}
-                        actions={!isEditing ? (
-                            <>
-                                <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-foreground" onClick={() => setShowPassword(!showPassword)}>
-                                    {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                                </Button>
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.password_decrypted)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
-                                    <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                            </>
-                        ) : undefined}
+                        actions={
+                            !isEditing ? (
+                                <>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                        onClick={() => setShowPassword(!showPassword)}
+                                    >
+                                        {showPassword ? (
+                                            <EyeOff className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <Eye className="h-3.5 w-3.5" />
+                                        )}
+                                    </Button>
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => copyToClipboard(data.password_decrypted)}
+                                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <Copy className="h-3.5 w-3.5" />
+                                    </Button>
+                                </>
+                            ) : undefined
+                        }
                     >
                         {isEditing ? (
                             <div className="space-y-1.5">
                                 <div className="flex gap-1.5 relative">
                                     <div className="relative flex-1">
-                                        <Input type="text" value={editForm.password} onChange={e => setEditForm({ ...editForm, password: e.target.value })} className={cn("h-8 font-mono", capsLock && "pr-8")} placeholder="Password" />
+                                        <Input
+                                            type="text"
+                                            value={editForm.password}
+                                            onChange={(e) =>
+                                                setEditForm({
+                                                    ...editForm,
+                                                    password: e.target.value,
+                                                })
+                                            }
+                                            className={cn('h-8 font-mono', capsLock && 'pr-8')}
+                                            placeholder={t.create.label_password}
+                                        />
                                         {capsLock && (
                                             <span
                                                 className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1 py-0.5"
@@ -332,50 +559,102 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                                             </span>
                                         )}
                                     </div>
-                                    <Button ref={generatorBtnRef} variant="outline" size="icon" className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")} onClick={toggleGenerator}>
+                                    <Button
+                                        ref={generatorBtnRef}
+                                        variant="outline"
+                                        size="icon"
+                                        className={cn(
+                                            'h-8 w-8 shrink-0',
+                                            showGenerator && 'bg-accent'
+                                        )}
+                                        onClick={toggleGenerator}
+                                    >
                                         <Wand2 className="h-3.5 w-3.5" />
                                     </Button>
-                                    {showGenerator && createPortal(
-                                        <>
-                                            <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
-                                            <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
-                                                <PasswordGenerator onSelect={(pwd) => { setEditForm({ ...editForm, password: pwd }); setShowGenerator(false); }} />
-                                            </div>
-                                        </>,
-                                        document.body
-                                    )}
+                                    {showGenerator &&
+                                        createPortal(
+                                            <>
+                                                <div
+                                                    className="fixed inset-0 z-[9998]"
+                                                    onClick={() => setShowGenerator(false)}
+                                                />
+                                                <div
+                                                    className="fixed z-[9999]"
+                                                    style={{
+                                                        top: generatorPos.top,
+                                                        right: generatorPos.right,
+                                                    }}
+                                                >
+                                                    <PasswordGenerator
+                                                        onSelect={(pwd) => {
+                                                            setEditForm({
+                                                                ...editForm,
+                                                                password: pwd,
+                                                            });
+                                                            setShowGenerator(false);
+                                                        }}
+                                                    />
+                                                </div>
+                                            </>,
+                                            document.body
+                                        )}
                                 </div>
                                 <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
                                     {[0, 1, 2, 3].map((level) => {
                                         const strength = checkPasswordStrength(editForm.password);
-                                        let color = "bg-border";
+                                        let color = 'bg-border';
                                         if (editForm.password.length > 0) {
-                                            if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
-                                            if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
-                                            if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
-                                            if (strength === 3) color = "bg-green-500";
+                                            if (strength === 0)
+                                                color = level === 0 ? 'bg-red-500' : 'bg-border';
+                                            if (strength === 1)
+                                                color = level <= 1 ? 'bg-yellow-500' : 'bg-border';
+                                            if (strength === 2)
+                                                color = level <= 2 ? 'bg-blue-500' : 'bg-border';
+                                            if (strength === 3) color = 'bg-green-500';
                                         }
-                                        return <div key={level} className={cn("flex-1 transition-colors", color)} />;
+                                        return (
+                                            <div
+                                                key={level}
+                                                className={cn('flex-1 transition-colors', color)}
+                                            />
+                                        );
                                     })}
                                 </div>
                             </div>
                         ) : (
-                            <span className="font-mono tracking-wider truncate block">{showPassword ? data.password_decrypted : "••••••••••••"}</span>
+                            <span className="font-mono tracking-wider truncate block">
+                                {showPassword ? data.password_decrypted : '••••••••••••'}
+                            </span>
                         )}
                     </Field>
 
                     <Field
                         label={t.detail.label_website}
-                        actions={!isEditing && data.url ? (
-                            <Button variant="ghost" size="icon" onClick={() => copyToClipboard(data.url!)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
-                                <Copy className="h-3.5 w-3.5" />
-                            </Button>
-                        ) : undefined}
+                        actions={
+                            !isEditing && data.url ? (
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => copyToClipboard(data.url!)}
+                                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                >
+                                    <Copy className="h-3.5 w-3.5" />
+                                </Button>
+                            ) : undefined
+                        }
                     >
                         {isEditing ? (
-                            <Input value={editForm.url} onChange={e => setEditForm({ ...editForm, url: e.target.value })} className="h-8" placeholder="https://example.com" />
+                            <Input
+                                value={editForm.url}
+                                onChange={(e) => setEditForm({ ...editForm, url: e.target.value })}
+                                className="h-8"
+                                placeholder={t.create.placeholder_website}
+                            />
                         ) : data.url ? (
-                            <button className="flex items-center gap-1.5 hover:underline truncate w-full text-left" onClick={() => window.open(data.url, '_blank')}>
+                            <button
+                                className="flex items-center gap-1.5 hover:underline truncate w-full text-left"
+                                onClick={handleOpenUrl}
+                            >
                                 <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
                                 <span className="truncate">{data.url}</span>
                             </button>
@@ -386,7 +665,10 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
 
                     <Field label={t.detail.label_category}>
                         {isEditing ? (
-                            <CategorySelector value={editForm.category || 'login'} onChange={(val) => setEditForm({ ...editForm, category: val })} />
+                            <CategorySelector
+                                value={editForm.category || 'login'}
+                                onChange={(val) => setEditForm({ ...editForm, category: val })}
+                            />
                         ) : (
                             <span className="capitalize">{data.category || 'Login'}</span>
                         )}
@@ -394,30 +676,50 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 </Panel>
 
                 {(isEditing || data.totp_secret_decrypted) && (
-                    <Panel title={t.detail.section_2fa || "Two-Factor"}>
+                    <Panel title={t.detail.section_2fa || 'Two-Factor'}>
                         <Field
                             label={t.detail.label_totp}
-                            actions={!isEditing && data.totp_secret_decrypted ? (
-                                <Button variant="ghost" size="icon" onClick={() => copyToClipboard(totpCode)} className="h-7 w-7 text-muted-foreground hover:text-foreground">
-                                    <Copy className="h-3.5 w-3.5" />
-                                </Button>
-                            ) : undefined}
+                            actions={
+                                !isEditing && data.totp_secret_decrypted ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => copyToClipboard(totpCode)}
+                                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <Copy className="h-3.5 w-3.5" />
+                                    </Button>
+                                ) : undefined
+                            }
                         >
                             {isEditing ? (
                                 <Input
                                     value={editForm.totpSecret}
-                                    onChange={e => setEditForm({ ...editForm, totpSecret: e.target.value.replace(/\s/g, '').toUpperCase() })}
+                                    onChange={(e) =>
+                                        setEditForm({
+                                            ...editForm,
+                                            totpSecret: e.target.value
+                                                .replace(/\s/g, '')
+                                                .toUpperCase(),
+                                        })
+                                    }
                                     placeholder={t.create.placeholder_totp}
                                     className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
                                 />
                             ) : (
-                                <button className="flex items-center gap-3 cursor-pointer w-full text-left" onClick={() => copyToClipboard(totpCode)}>
+                                <button
+                                    className="flex items-center gap-3 cursor-pointer w-full text-left"
+                                    onClick={() => copyToClipboard(totpCode)}
+                                >
                                     <div className="font-mono text-[22px] font-medium tracking-[0.18em] tabular-nums flex gap-2">
                                         <span>{totpCode.slice(0, 3)}</span>
                                         <span>{totpCode.slice(3)}</span>
                                     </div>
                                     <div className="h-1 w-20 bg-border rounded-full overflow-hidden">
-                                        <div className="h-full bg-brand transition-all duration-1000 ease-linear" style={{ width: `${totpProgress * 100}%` }} />
+                                        <div
+                                            className="h-full bg-brand transition-all duration-1000 ease-linear"
+                                            style={{ width: `${totpProgress * 100}%` }}
+                                        />
                                     </div>
                                 </button>
                             )}
@@ -425,22 +727,39 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     </Panel>
                 )}
 
-                <Panel title={t.detail.section_notes || "Notes"}>
+                <Panel title={t.detail.section_notes || 'Notes'}>
                     <div className="px-4 py-3">
                         {isEditing ? (
                             <textarea
                                 className="w-full bg-transparent text-[13.5px] focus-visible:outline-none resize-y min-h-[100px] leading-relaxed"
                                 value={editForm.notes}
-                                onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
+                                onChange={(e) =>
+                                    setEditForm({ ...editForm, notes: e.target.value })
+                                }
                                 placeholder={t.detail.no_notes}
                             />
                         ) : (
                             <div className="text-[13.5px] whitespace-pre-wrap leading-relaxed text-foreground/90 min-h-[1.5em]">
-                                {data.notes_decrypted || <span className="text-muted-foreground/60">{t.detail.no_notes}</span>}
+                                {data.notes_decrypted || (
+                                    <span className="text-muted-foreground/60">
+                                        {t.detail.no_notes}
+                                    </span>
+                                )}
                             </div>
                         )}
                     </div>
                 </Panel>
+
+                <div className="flex flex-wrap gap-x-4 gap-y-1 px-1 pb-6 text-[11px] text-muted-foreground/70">
+                    {data.created_at && (
+                        <span>
+                            {t.detail.created} {formatTimestamp(data.created_at)}
+                        </span>
+                    )}
+                    <span>
+                        {t.detail.updated} {formatTimestamp(data.updated_at)}
+                    </span>
+                </div>
             </div>
         </div>
     );

@@ -3,11 +3,13 @@
 
 mod auth;
 mod entries;
+mod entry_writes;
 mod import_export;
 mod master_password;
 
 pub use auth::*;
 pub use entries::*;
+pub use entry_writes::*;
 pub use import_export::*;
 pub use master_password::*;
 
@@ -36,6 +38,9 @@ pub struct VaultEntryDetail {
     pub category: Option<String>,
     pub is_favorite: bool,
     pub deleted_at: Option<String>,
+    /// `Option` rather than `String`: rows written before the column had a
+    /// default can be NULL, and the detail view should still open for them.
+    pub created_at: Option<String>,
     pub updated_at: String,
 }
 

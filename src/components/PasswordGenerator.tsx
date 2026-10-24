@@ -1,9 +1,9 @@
-import { useState, useEffect } from "react";
-import { Button } from "@/components/ui/button";
-import { RefreshCw } from "lucide-react";
-import { generatePassword, PasswordOptions, defaultOptions } from "@/lib/password";
-import { cn } from "@/lib/utils";
-import { useAppStore } from "@/store";
+import { useState, useEffect } from 'react';
+import { Button } from '@/components/ui/button';
+import { RefreshCw } from 'lucide-react';
+import { generatePassword, PasswordOptions, defaultOptions } from '@/lib/password';
+import { cn } from '@/lib/utils';
+import { useAppStore } from '@/store';
 
 interface PasswordGeneratorProps {
     onSelect: (password: string) => void;
@@ -11,7 +11,7 @@ interface PasswordGeneratorProps {
 }
 
 export default function PasswordGenerator({ onSelect, className }: PasswordGeneratorProps) {
-    const [password, setPassword] = useState("");
+    const [password, setPassword] = useState('');
     const [options, setOptions] = useState<PasswordOptions>(defaultOptions);
 
     const language = useAppStore((state) => state.language);
@@ -34,7 +34,12 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
     };
 
     return (
-        <div className={cn("p-4 bg-popover border border-border rounded-md w-[300px] shadow-md", className)}>
+        <div
+            className={cn(
+                'p-4 bg-popover border border-border rounded-md w-[300px] shadow-md',
+                className
+            )}
+        >
             <div className="relative mb-4">
                 <div className="w-full border border-border rounded-md p-3 pr-10 font-mono text-[14px] break-all min-h-[50px] flex items-center bg-muted/40 text-foreground">
                     {password}
@@ -60,7 +65,9 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
                         min="8"
                         max="64"
                         value={options.length}
-                        onChange={(e) => setOptions({ ...options, length: parseInt(e.target.value) })}
+                        onChange={(e) =>
+                            setOptions({ ...options, length: parseInt(e.target.value) })
+                        }
                         className="w-full h-1 bg-border rounded-full appearance-none cursor-pointer accent-foreground"
                     />
                 </div>
@@ -70,7 +77,7 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
                         { key: 'uppercase', label: txt.uppercase },
                         { key: 'lowercase', label: txt.lowercase },
                         { key: 'numbers', label: txt.numbers },
-                        { key: 'symbols', label: txt.symbols }
+                        { key: 'symbols', label: txt.symbols },
                     ].map((item) => {
                         const active = options[item.key as keyof PasswordOptions];
                         return (
@@ -78,14 +85,16 @@ export default function PasswordGenerator({ onSelect, className }: PasswordGener
                                 key={item.key}
                                 type="button"
                                 className={cn(
-                                    "h-7 rounded-md text-[12px] font-mono border transition-colors",
+                                    'h-7 rounded-md text-[12px] font-mono border transition-colors',
                                     active
-                                        ? "bg-foreground text-background border-foreground"
-                                        : "border-border text-muted-foreground hover:text-foreground"
+                                        ? 'bg-foreground text-background border-foreground'
+                                        : 'border-border text-muted-foreground hover:text-foreground'
                                 )}
                                 onClick={() => {
                                     const key = item.key as keyof PasswordOptions;
-                                    const activeCount = Object.keys(options).filter(k => k !== 'length' && options[k as keyof PasswordOptions]).length;
+                                    const activeCount = Object.keys(options).filter(
+                                        (k) => k !== 'length' && options[k as keyof PasswordOptions]
+                                    ).length;
                                     if (options[key] && activeCount <= 1) return;
                                     setOptions({ ...options, [key]: !options[key] });
                                 }}

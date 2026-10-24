@@ -35,7 +35,9 @@ export class ErrorBoundary extends Component<Props, State> {
                             <AlertTriangle className="h-8 w-8 text-destructive" />
                         </div>
                         <div className="space-y-2">
-                            <h1 className="text-2xl font-bold text-foreground">Something went wrong</h1>
+                            <h1 className="text-2xl font-bold text-foreground">
+                                Something went wrong
+                            </h1>
                             <p className="text-muted-foreground">
                                 An unexpected error occurred. Please try refreshing the application.
                             </p>

@@ -12,6 +12,11 @@ dist
 dist-ssr
 *.local
 
+# Tooling caches (eslint / prettier / tsc)
+.eslintcache
+.prettiercache
+*.tsbuildinfo
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -29,6 +34,9 @@ Thumbs.db
 .claude/
 .cursor/
 .aider*
+
+# Codegraph index (machine-local tool cache, rebuilt per machine)
+.codegraph/
 
 # Python bytecode (skill scripts may produce these)
 __pycache__/

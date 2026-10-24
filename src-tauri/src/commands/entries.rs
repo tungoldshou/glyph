@@ -1,26 +1,43 @@
 //! CRUD for vault entries, including soft-delete / restore / favorite toggle.
 
-use tauri::State;
+use super::{EntryInput, VaultEntry, VaultEntryDetail};
 use crate::database::DbState;
-use crate::state::AppState;
 use crate::encryption;
-use super::{VaultEntry, VaultEntryDetail, EntryInput};
+use crate::state::AppState;
 use sqlx::Row;
+use tauri::State;
+
+/// Hard cap on how many rows the list commands will decrypt and ship over IPC.
+///
+/// Every returned row costs a decrypt plus a JSON serialization, and the whole
+/// vector crosses the Tauri bridge at once. Without a cap, a corrupted or
+/// maliciously grown database can stall the UI or exhaust memory during login.
+/// Hitting the cap is a legitimate "you have too many entries" situation, so we
+/// log it rather than fail the request.
+const MAX_ENTRIES_FETCH: i64 = 20_000;
 
 #[tauri::command]
 pub async fn get_entries(
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<Vec<VaultEntry>, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC"
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?"
     )
+    .bind(MAX_ENTRIES_FETCH)
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
+
+    if rows.len() as i64 >= MAX_ENTRIES_FETCH {
+        eprintln!(
+            "[glyph::entries] get_entries hit the {} row cap; results are truncated",
+            MAX_ENTRIES_FETCH
+        );
+    }
 
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
@@ -30,10 +47,26 @@ pub async fn get_entries(
         let url_raw: Option<String> = row.get("url");
         let category_raw: Option<String> = row.get("category");
         entries.push(VaultEntry {
-            title: encryption::decrypt_required(&title_raw, key.as_bytes(), &encryption::entry_aad(&id, "title"))?,
-            username: encryption::maybe_decrypt(username_raw, key.as_bytes(), &encryption::entry_aad(&id, "username"))?,
-            url: encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?,
-            category: encryption::maybe_decrypt(category_raw, key.as_bytes(), &encryption::entry_aad(&id, "category"))?,
+            title: encryption::decrypt_required(
+                &title_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "title"),
+            )?,
+            username: encryption::maybe_decrypt(
+                username_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "username"),
+            )?,
+            url: encryption::maybe_decrypt(
+                url_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "url"),
+            )?,
+            category: encryption::maybe_decrypt(
+                category_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "category"),
+            )?,
             is_favorite: row.get("is_favorite"),
             deleted_at: row.get("deleted_at"),
             created_at: row.get("created_at"),
@@ -47,17 +80,25 @@ pub async fn get_entries(
 #[tauri::command]
 pub async fn get_trash_entries(
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<Vec<VaultEntry>, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+        "SELECT id, title, username, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?"
     )
+    .bind(MAX_ENTRIES_FETCH)
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::redact_db)?;
+
+    if rows.len() as i64 >= MAX_ENTRIES_FETCH {
+        eprintln!(
+            "[glyph::entries] get_trash_entries hit the {} row cap; results are truncated",
+            MAX_ENTRIES_FETCH
+        );
+    }
 
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
@@ -67,10 +108,26 @@ pub async fn get_trash_entries(
         let url_raw: Option<String> = row.get("url");
         let category_raw: Option<String> = row.get("category");
         entries.push(VaultEntry {
-            title: encryption::decrypt_required(&title_raw, key.as_bytes(), &encryption::entry_aad(&id, "title"))?,
-            username: encryption::maybe_decrypt(username_raw, key.as_bytes(), &encryption::entry_aad(&id, "username"))?,
-            url: encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?,
-            category: encryption::maybe_decrypt(category_raw, key.as_bytes(), &encryption::entry_aad(&id, "category"))?,
+            title: encryption::decrypt_required(
+                &title_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "title"),
+            )?,
+            username: encryption::maybe_decrypt(
+                username_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "username"),
+            )?,
+            url: encryption::maybe_decrypt(
+                url_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "url"),
+            )?,
+            category: encryption::maybe_decrypt(
+                category_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&id, "category"),
+            )?,
             is_favorite: row.get("is_favorite"),
             deleted_at: row.get("deleted_at"),
             created_at: row.get("created_at"),
@@ -85,7 +142,7 @@ pub async fn get_trash_entries(
 pub async fn create_entry(
     payload: EntryInput,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
@@ -114,35 +171,48 @@ pub async fn create_entry(
         None => None,
     };
 
-    let enc_title = encryption::encrypt_required(&payload.title, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
-    let enc_username = encryption::maybe_encrypt(&payload.username, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
-    let enc_url = encryption::maybe_encrypt(&payload.url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
-    let enc_category = encryption::maybe_encrypt(&payload.category, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+    let enc_title = encryption::encrypt_required(
+        &payload.title,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "title"),
+    )?;
+    let enc_username = encryption::maybe_encrypt(
+        &payload.username,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "username"),
+    )?;
+    let enc_url = encryption::maybe_encrypt(
+        &payload.url,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "url"),
+    )?;
+    let enc_category = encryption::maybe_encrypt(
+        &payload.category,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "category"),
+    )?;
 
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        "#
+    crate::commands::insert_entry_row(
+        &pool,
+        &crate::commands::NewEntryRow {
+            id: id.clone(),
+            vault_id,
+            title: enc_title,
+            username: enc_username,
+            encrypted_password,
+            encrypted_notes,
+            encrypted_totp_secret,
+            url: enc_url,
+            category: enc_category,
+            is_favorite: payload.is_favorite,
+        },
     )
-    .bind(&id)
-    .bind(vault_id)
-    .bind(enc_title)
-    .bind(enc_username)
-    .bind(encrypted_password)
-    .bind(encrypted_notes)
-    .bind(encrypted_totp_secret)
-    .bind(enc_url)
-    .bind(enc_category)
-    .bind(payload.is_favorite)
-    .execute(&pool)
-    .await
-    .map_err(crate::errors::redact_db)?;
+    .await?;
 
     Ok(id)
 }
@@ -152,7 +222,7 @@ pub async fn update_entry(
     id: String,
     payload: EntryInput,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     let key = state.require_key()?;
     let pool = db.get()?;
@@ -179,10 +249,26 @@ pub async fn update_entry(
         None => None,
     };
 
-    let enc_title = encryption::encrypt_required(&payload.title, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
-    let enc_username = encryption::maybe_encrypt(&payload.username, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
-    let enc_url = encryption::maybe_encrypt(&payload.url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
-    let enc_category = encryption::maybe_encrypt(&payload.category, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+    let enc_title = encryption::encrypt_required(
+        &payload.title,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "title"),
+    )?;
+    let enc_username = encryption::maybe_encrypt(
+        &payload.username,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "username"),
+    )?;
+    let enc_url = encryption::maybe_encrypt(
+        &payload.url,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "url"),
+    )?;
+    let enc_category = encryption::maybe_encrypt(
+        &payload.category,
+        key.as_bytes(),
+        &encryption::entry_aad(&id, "category"),
+    )?;
 
     let now = chrono::Utc::now().to_rfc3339();
 
@@ -214,13 +300,13 @@ pub async fn update_entry(
 pub async fn get_entry(
     id: String,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<VaultEntryDetail, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
 
     let row = sqlx::query(
-        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, deleted_at, updated_at FROM entries WHERE id = ?"
+        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE id = ?"
     )
     .bind(&id)
     .fetch_optional(&pool)
@@ -260,15 +346,32 @@ pub async fn get_entry(
     let category_raw: Option<String> = row.get("category");
     Ok(VaultEntryDetail {
         id: row.get("id"),
-        title: encryption::decrypt_required(&title_raw, key.as_bytes(), &encryption::entry_aad(&id, "title"))?,
-        username: encryption::maybe_decrypt(username_raw, key.as_bytes(), &encryption::entry_aad(&id, "username"))?,
+        title: encryption::decrypt_required(
+            &title_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "title"),
+        )?,
+        username: encryption::maybe_decrypt(
+            username_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "username"),
+        )?,
         password_decrypted,
         notes_decrypted,
         totp_secret_decrypted,
-        url: encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?,
-        category: encryption::maybe_decrypt(category_raw, key.as_bytes(), &encryption::entry_aad(&id, "category"))?,
+        url: encryption::maybe_decrypt(
+            url_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "url"),
+        )?,
+        category: encryption::maybe_decrypt(
+            category_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "category"),
+        )?,
         is_favorite: row.get("is_favorite"),
         deleted_at: row.get("deleted_at"),
+        created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     })
 }
@@ -278,15 +381,19 @@ pub async fn get_entry(
 pub async fn delete_entry(
     id: String,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.require_authenticated()?;
     let pool = db.get()?;
 
     let now = chrono::Utc::now().to_rfc3339();
 
-    sqlx::query("UPDATE entries SET deleted_at = ? WHERE id = ?")
-        .bind(now)
+    // Keep updated_at in step with deleted_at: the list is ordered by
+    // updated_at, and a soft delete that left it stale would sort the entry by
+    // its last edit instead of by when it was actually removed.
+    sqlx::query("UPDATE entries SET deleted_at = ?, updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(&now)
         .bind(id)
         .execute(&pool)
         .await
@@ -299,12 +406,15 @@ pub async fn delete_entry(
 pub async fn restore_entry(
     id: String,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.require_authenticated()?;
     let pool = db.get()?;
 
-    sqlx::query("UPDATE entries SET deleted_at = NULL WHERE id = ?")
+    let now = chrono::Utc::now().to_rfc3339();
+
+    sqlx::query("UPDATE entries SET deleted_at = NULL, updated_at = ? WHERE id = ?")
+        .bind(&now)
         .bind(id)
         .execute(&pool)
         .await
@@ -317,7 +427,7 @@ pub async fn restore_entry(
 pub async fn permanent_delete_entry(
     id: String,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.require_authenticated()?;
     let pool = db.get()?;
@@ -336,13 +446,16 @@ pub async fn toggle_favorite(
     id: String,
     is_favorite: bool,
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.require_authenticated()?;
     let pool = db.get()?;
 
-    sqlx::query("UPDATE entries SET is_favorite = ? WHERE id = ?")
+    let now = chrono::Utc::now().to_rfc3339();
+
+    sqlx::query("UPDATE entries SET is_favorite = ?, updated_at = ? WHERE id = ?")
         .bind(is_favorite)
+        .bind(&now)
         .bind(id)
         .execute(&pool)
         .await

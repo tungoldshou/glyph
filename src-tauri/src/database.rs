@@ -1,9 +1,30 @@
-use sqlx::{sqlite::SqliteConnectOptions, SqlitePool, Executor, ConnectOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{ConnectOptions, Executor, SqlitePool};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
+
+/// Keep the pool small. This is a single-user desktop app: four connections is
+/// plenty for the command surface, and the ceiling bounds both file handles and
+/// the chance of write-lock contention.
+const POOL_MAX_CONNECTIONS: u32 = 4;
+/// A wedged connection must not hang a Tauri command forever.
+const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long SQLite waits on a competing writer before surfacing SQLITE_BUSY.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Lock a mutex without letting a poisoned mutex brick the vault. Every lock in
+/// this module guards a plain `Option`, so recovering the guard is always sound;
+/// panicking here would instead turn one transient bug into a permanently
+/// unusable app.
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Pool is opened lazily, after the user authenticates and we know the master
 /// password — SQLCipher needs a key before the first read, so we can't open at
@@ -14,28 +35,39 @@ pub struct DbState {
 }
 
 impl Default for DbState {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DbState {
-    pub fn new() -> Self { Self { pool: Mutex::new(None) } }
+    pub fn new() -> Self {
+        Self {
+            pool: Mutex::new(None),
+        }
+    }
 
     pub fn get(&self) -> Result<SqlitePool, String> {
-        self.pool.lock().unwrap().as_ref().cloned().ok_or_else(|| "Unauthorized".into())
+        lock_recover(&self.pool)
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Unauthorized".into())
     }
 
     pub fn set(&self, pool: SqlitePool) {
-        *self.pool.lock().unwrap() = Some(pool);
+        *lock_recover(&self.pool) = Some(pool);
     }
 
     pub async fn close(&self) {
-        let pool = self.pool.lock().unwrap().take();
-        if let Some(p) = pool { p.close().await; }
+        let pool = lock_recover(&self.pool).take();
+        if let Some(p) = pool {
+            p.close().await;
+        }
     }
 
     #[allow(dead_code)]
     pub fn is_open(&self) -> bool {
-        self.pool.lock().unwrap().is_some()
+        lock_recover(&self.pool).is_some()
     }
 }
 
@@ -61,6 +93,14 @@ pub fn ensure_data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::E
         let _ = try_migrate_from_legacy(app, &app_dir, &db_path);
     }
 
+    // Close the 0644 window on backups left by older builds *now*, rather than
+    // waiting for the user to hit a backup command. A `glyph_pre_sqlcipher_*.db`
+    // is a plaintext SQLite copy of the whole vault, so it must not stay
+    // world-readable a minute longer than necessary. No-op when `backups/` does
+    // not exist yet, and never fatal: a failed permission fix-up must not take
+    // the startup path down with it.
+    crate::backup::tighten_backups_dir(&app_dir.join("backups"));
+
     Ok(db_path)
 }
 
@@ -70,28 +110,65 @@ pub fn ensure_data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::E
 /// for distinguishing the two formats.
 pub fn is_plaintext_sqlite(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;
-    if !path.exists() { return Ok(false); }
+    if !path.exists() {
+        return Ok(false);
+    }
     let mut file = fs::File::open(path)?;
     let mut magic = [0u8; 16];
     let n = file.read(&mut magic)?;
-    if n < 16 { return Ok(false); }
+    if n < 16 {
+        return Ok(false);
+    }
     Ok(&magic == b"SQLite format 3\x00")
+}
+
+/// Apply the connection-level pragmas every pool in the app should share.
+///
+/// * `journal_mode = WAL` lets readers proceed while a writer holds the lock,
+///   which matters because backups and auto-lock checks can overlap a write.
+/// * `synchronous = NORMAL` is the safe pairing with WAL: a crash can lose the
+///   last transaction but cannot corrupt the database.
+/// * `busy_timeout` turns a transient SQLITE_BUSY into a short wait instead of
+///   an immediate user-visible error.
+fn tuned_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(BUSY_TIMEOUT)
+}
+
+fn pool_options() -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(POOL_MAX_CONNECTIONS)
+        .acquire_timeout(POOL_ACQUIRE_TIMEOUT)
 }
 
 /// Open a plaintext (legacy / pre-SQLCipher) pool. Used during the one-shot
 /// migration and during login of vaults that haven't been upgraded yet.
 ///
-/// `create_if_missing` is `true` (despite the file always pre-existing here)
-/// because SQLite carries that capability through into `ATTACH DATABASE`. The
-/// SQLCipher migration ATTACHes a fresh encrypted side-file, and ATTACH cannot
-/// create that file unless the parent connection was opened in writable+create
-/// mode.
-pub async fn open_plaintext_pool(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::new()
-        .filename(db_path)
-        .create_if_missing(true);
-    let pool = SqlitePool::connect_with(options).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+/// The file must already exist. `create_if_missing` nonetheless stays `true`:
+/// SQLite carries that capability through into `ATTACH DATABASE`, and the
+/// SQLCipher migration ATTACHes a fresh encrypted side file that only gets
+/// created because the parent connection was opened in writable+create mode.
+/// The explicit existence check is what actually prevents us from silently
+/// conjuring an empty vault.
+pub async fn open_plaintext_pool(db_path: &Path) -> Result<SqlitePool, String> {
+    if !db_path.exists() {
+        return Err("Vault file missing".into());
+    }
+    let options = tuned_options(
+        SqliteConnectOptions::new()
+            .filename(db_path)
+            .create_if_missing(true),
+    );
+    let pool = pool_options()
+        .connect_with(options)
+        .await
+        .map_err(|e| format!("open plaintext db: {}", e))?;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .map_err(|e| format!("migrate plaintext db: {}", e))?;
     Ok(pool)
 }
 
@@ -108,9 +185,9 @@ pub async fn open_encrypted_pool(
         .create_if_missing(create_if_missing)
         .pragma("key", sqlcipher_pragma_key_literal(passphrase));
     // Quiet the per-statement log noise from `PRAGMA key`.
-    options = options.disable_statement_logging();
+    options = tuned_options(options).disable_statement_logging();
 
-    let pool = SqlitePool::connect_with(options).await?;
+    let pool = pool_options().connect_with(options).await?;
 
     // Force a real read so SQLCipher actually validates the key. Without this,
     // an open against a wrongly-keyed file can lie until the first query.
@@ -122,10 +199,127 @@ pub async fn open_encrypted_pool(
     Ok(pool)
 }
 
-/// SQL-literal-safe rendering of a passphrase for `PRAGMA key`. Wrapping in
-/// single quotes and doubling embedded quotes is the standard SQLite escape.
-fn sqlcipher_pragma_key_literal(passphrase: &str) -> String {
+/// SQL-literal-safe rendering of a passphrase for `PRAGMA key` / `PRAGMA rekey`.
+/// Wrapping in single quotes and doubling embedded quotes is the standard
+/// SQLite escape. Shared with the rekey path so both sites escape identically.
+pub(crate) fn sqlcipher_pragma_key_literal(passphrase: &str) -> String {
     format!("'{}'", passphrase.replace('\'', "''"))
+}
+
+/// Path of a SQLite sidecar file (`-wal`, `-shm`, `-journal`) for `db_path`.
+pub fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = db_path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+/// Delete stale `-wal` / `-shm` sidecars next to `db_path`.
+///
+/// This is mandatory before restoring a snapshot over a live database: a WAL
+/// left over from the previous incarnation of the file is paired with the *old*
+/// page contents, and SQLCipher will happily replay it into the freshly copied
+/// file, corrupting it (`file is not a database`). Returns how many sidecars
+/// were removed.
+pub fn purge_sidecars(db_path: &Path) -> usize {
+    let mut removed = 0;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let path = sidecar_path(db_path, suffix);
+        // No `path.exists()` pre-check: SQLite unlinks `-shm` when the last
+        // connection closes, which can happen between the check and the
+        // removal. Racing that is harmless — the file being gone is exactly
+        // what we want — so treat NotFound as success instead of logging a
+        // scary "failed to remove" that never indicated a real problem.
+        match fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!(
+                "[glyph::fs] failed to remove sidecar {}: {}",
+                path.display(),
+                e
+            ),
+        }
+    }
+    removed
+}
+
+/// Write a consistent copy of the live database to `dest`.
+///
+/// `VACUUM INTO` is preferred: it produces a transactionally consistent,
+/// already-encrypted-with-the-same-key snapshot without needing the pool to be
+/// closed. It refuses to overwrite an existing file, so `dest` is removed first.
+/// When no pool is available (vault still locked) we fall back to a plain file
+/// copy, which is the best we can do.
+pub async fn snapshot_to_file(
+    pool: Option<&SqlitePool>,
+    db_path: &Path,
+    dest: &Path,
+) -> Result<(), String> {
+    if !db_path.exists() {
+        return Err("Database file not found".into());
+    }
+    if dest.exists() {
+        fs::remove_file(dest).map_err(|e| format!("remove stale snapshot: {}", e))?;
+    }
+
+    let vacuum_result = match pool {
+        Some(pool) => {
+            let escaped = dest.to_string_lossy().replace('\'', "''");
+            let sql = format!("VACUUM INTO '{}';", escaped);
+            match pool.execute(sql.as_str()).await {
+                Ok(_) => Ok(()),
+                Err(e) => {
+                    eprintln!(
+                        "[glyph::db] VACUUM INTO failed, falling back to file copy: {}",
+                        e
+                    );
+                    Err(e)
+                }
+            }
+        }
+        None => Err(sqlx::Error::PoolClosed),
+    };
+
+    if vacuum_result.is_err() {
+        fs::copy(db_path, dest).map_err(|e| format!("copy database snapshot: {}", e))?;
+    }
+
+    crate::backup::restrict_file_perms(dest)
+        .map_err(|e| format!("restrict snapshot permissions: {}", e))?;
+    Ok(())
+}
+
+/// Restore `snapshot_path` over `db_path` and verify the restored file opens
+/// with `passphrase`.
+///
+/// Order matters: sidecars are purged *before* the copy so a stale WAL from the
+/// rekeyed file can never be replayed into the restored one.
+pub async fn restore_snapshot(
+    db_path: &Path,
+    snapshot_path: &Path,
+    passphrase: &str,
+) -> Result<SqlitePool, String> {
+    if !snapshot_path.exists() {
+        return Err(format!("snapshot not found: {}", snapshot_path.display()));
+    }
+    // The stale WAL is the dangerous part: it was written under the *failed*
+    // passphrase, and SQLite will happily replay it into the freshly copied
+    // file, which then cannot be opened at all. Purge before and after.
+    purge_sidecars(db_path);
+    fs::copy(snapshot_path, db_path).map_err(|e| format!("copy snapshot back: {}", e))?;
+    purge_sidecars(db_path);
+    crate::backup::restrict_file_perms(db_path)
+        .map_err(|e| format!("restrict restored db permissions: {}", e))?;
+
+    let pool = open_encrypted_pool(db_path, passphrase, false)
+        .await
+        .map_err(|e| format!("reopen restored database: {}", e))?;
+    // Fail loudly here rather than handing back a pool that cannot read: this is
+    // the last chance to tell the user the snapshot itself is bad.
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sqlite_master")
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| format!("probe restored database: {}", e))?;
+    Ok(pool)
 }
 
 /// One-shot migration of a plaintext glyph.db to SQLCipher. Steps:
@@ -145,11 +339,14 @@ pub async fn migrate_plaintext_to_sqlcipher(
     passphrase: &str,
 ) -> Result<(), String> {
     // 1. Pre-migration safety snapshot — separate from the normal `backups/`
-    //    rotation so it never gets evicted.
+    //    rotation so it never gets evicted. This file holds the vault in
+    //    plaintext, so it must be owner-only from the instant it exists.
     let backups_dir = crate::backup::get_backups_dir(app)?;
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
     let backup_path = backups_dir.join(format!("glyph_pre_sqlcipher_{}.db", stamp));
     fs::copy(db_path, &backup_path).map_err(|e| format!("safety snapshot failed: {}", e))?;
+    crate::backup::restrict_file_perms(&backup_path)
+        .map_err(|e| format!("restrict snapshot permissions: {}", e))?;
 
     // 2. Side file we'll write the encrypted version into. Remove any stale
     //    leftover from a previous aborted run.
@@ -161,9 +358,7 @@ pub async fn migrate_plaintext_to_sqlcipher(
     // 3. Open the plaintext db with the legacy pool, ATTACH the encrypted side
     //    file with our key, run sqlcipher_export — all on the same connection
     //    so ATTACH stays in scope for the export.
-    let plain_pool = open_plaintext_pool(db_path)
-        .await
-        .map_err(|e| format!("open plaintext db: {}", e))?;
+    let plain_pool = open_plaintext_pool(db_path).await?;
     let mut conn = plain_pool
         .acquire()
         .await
@@ -188,6 +383,11 @@ pub async fn migrate_plaintext_to_sqlcipher(
 
     drop(conn);
     plain_pool.close().await;
+
+    // The plaintext pool ran in WAL mode; make sure no sidecar from that era
+    // survives the swap, or SQLite would try to replay it into the encrypted
+    // file on the next open.
+    purge_sidecars(db_path);
 
     // 4. Atomic swap. On macOS/Linux `rename` is atomic when source and dest
     //    sit on the same filesystem — they do, both are in app_data_dir.
@@ -221,7 +421,11 @@ fn try_migrate_from_legacy(
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
             let snapshot_dir = doc_dir.join(format!("Glyph-Migration-Backup-{}", stamp));
             if fs::create_dir_all(&snapshot_dir).is_ok() {
-                let _ = fs::copy(&legacy_db, snapshot_dir.join(legacy_db_name));
+                let snap_db = snapshot_dir.join(legacy_db_name);
+                let _ = fs::copy(&legacy_db, &snap_db);
+                // Legacy vaults are plaintext (or carry a legacy key); either
+                // way the snapshot must not be world-readable.
+                let _ = crate::backup::restrict_file_perms(&snap_db);
                 let legacy_backups = legacy_root.join("backups");
                 if legacy_backups.exists() {
                     let snap_backups = snapshot_dir.join("backups");
@@ -233,6 +437,7 @@ fn try_migrate_from_legacy(
         }
 
         fs::copy(&legacy_db, new_db_path)?;
+        crate::backup::restrict_file_perms(new_db_path)?;
 
         let legacy_backups = legacy_root.join("backups");
         if legacy_backups.exists() {
@@ -255,6 +460,7 @@ fn copy_dir_shallow(src: &Path, dst: &Path) -> std::io::Result<()> {
                 let target = dst.join(name);
                 if !target.exists() {
                     fs::copy(&path, &target)?;
+                    let _ = crate::backup::restrict_file_perms(&target);
                 }
             }
         }

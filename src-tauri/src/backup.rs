@@ -1,66 +1,177 @@
-use std::fs;
-use std::path::PathBuf;
-use tauri::{Manager, State};
 use chrono::Local;
-use sqlx::{Executor, SqlitePool};
+use sqlx::SqlitePool;
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri::{Manager, State};
 
-use crate::database::{DB_FILENAME, DbState};
+use crate::database::{DbState, DB_FILENAME};
+use crate::state::AppState;
 
 const BACKUP_PREFIX: &str = "glyph_backup_";
 const LEGACY_BACKUP_PREFIX: &str = "rustvault_backup_";
 const PRE_RESTORE_PREFIX: &str = "glyph_pre_restore_";
+const PRE_SQLCIPHER_PREFIX: &str = "glyph_pre_sqlcipher_";
+const PRE_REKEY_PREFIX: &str = "glyph_pre_rekey_";
+
+/// How many rotating backups to keep of each kind.
+const KEEP_REGULAR_BACKUPS: usize = 5;
+const KEEP_PRE_RESTORE_BACKUPS: usize = 10;
+
+/// SQLite's on-disk page size is always a power of two >= 512, and every
+/// database file is a whole number of pages. A file whose length is not a
+/// multiple of 1024 cannot be a database we wrote.
+const DB_SIZE_GRANULARITY: u64 = 1024;
+
+/// Header of an *unencrypted* SQLite file. A SQLCipher database has ciphertext
+/// here, so seeing this magic means the file is a plaintext vault — which we
+/// must never swap in as the live (encrypted) database.
+const PLAINTEXT_SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\x00";
+
+// ---------------------------------------------------------------------------
+// Permissions
+// ---------------------------------------------------------------------------
+
+/// Restrict a file to owner read/write only. Backups are full copies of the
+/// encrypted vault, and pre-migration snapshots can even be plaintext, so a
+/// default-umask 0644 file would leak the whole vault to other local users.
+#[cfg(unix)]
+pub(crate) fn restrict_file_perms(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(path, perms)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn restrict_file_perms(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Restrict a directory to owner-only access.
+#[cfg(unix)]
+pub(crate) fn restrict_dir_perms(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(path, perms)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn restrict_dir_perms(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Re-apply 0600 to every file already sitting in the backups directory.
+///
+/// Files written by older builds were created with the process umask (0644),
+/// so a one-time sweep is needed to close the window on vaults that were backed
+/// up before this fix landed. Cheap enough to run on every directory access.
+fn tighten_existing_backups(dir: &Path) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!(
+                "[glyph::fs] failed to read backups dir {}: {}",
+                dir.display(),
+                e
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Err(e) = restrict_file_perms(&path) {
+                eprintln!(
+                    "[glyph::fs] failed to restrict permissions on {}: {}",
+                    path.display(),
+                    e
+                );
+            }
+        }
+    }
+}
+
+/// Tighten an existing backups directory without creating it.
+///
+/// The 0600 sweep inside [`get_backups_dir`] only runs when a backup command is
+/// invoked, so a vault upgraded from an older build kept its 0644
+/// `glyph_pre_sqlcipher_*.db` (a *plaintext* SQLite copy) world-readable until
+/// the user happened to open the backup list. `ensure_data_dir` calls this at
+/// startup to close that window immediately.
+///
+/// Deliberately infallible and side-effect-free when the directory is absent:
+/// a missing `backups/` is the normal state for a fresh install, and the startup
+/// path must never fail because of a permission fix-up.
+pub fn tighten_backups_dir(dir: &Path) {
+    if !dir.is_dir() {
+        return;
+    }
+    if let Err(e) = restrict_dir_perms(dir) {
+        eprintln!(
+            "[glyph::fs] failed to restrict backups dir {}: {}",
+            dir.display(),
+            e
+        );
+    }
+    tighten_existing_backups(dir);
+}
 
 pub fn get_backups_dir(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let app_data_dir = app_handle
+    let app_dir = app_handle
         .path()
         .app_data_dir()
-        .map_err(crate::errors::redact_io)?;
-
-    let backups_dir = app_data_dir.join("backups");
+        .map_err(|e| e.to_string())?;
+    let backups_dir = app_dir.join("backups");
     if !backups_dir.exists() {
-        fs::create_dir_all(&backups_dir).map_err(crate::errors::redact_io)?;
-        restrict_dir_perms(&backups_dir);
-    } else {
-        // Tighten perms even on existing directories (e.g. legacy installs that
-        // inherited the default umask).
-        restrict_dir_perms(&backups_dir);
+        fs::create_dir_all(&backups_dir).map_err(|e| format!("create backups dir: {}", e))?;
     }
+    restrict_dir_perms(&backups_dir).map_err(|e| format!("restrict backups dir: {}", e))?;
+    tighten_existing_backups(&backups_dir);
     Ok(backups_dir)
 }
 
-#[cfg(unix)]
-fn restrict_dir_perms(path: &PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-}
-
-#[cfg(unix)]
-fn restrict_file_perms(path: &PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn restrict_dir_perms(_path: &PathBuf) {}
-
-#[cfg(not(unix))]
-fn restrict_file_perms(_path: &PathBuf) {}
-
 pub fn get_db_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let app_data_dir = app_handle
+    let app_dir = app_handle
         .path()
         .app_data_dir()
-        .map_err(crate::errors::redact_io)?;
-    Ok(app_data_dir.join(DB_FILENAME))
+        .map_err(|e| e.to_string())?;
+    Ok(app_dir.join(DB_FILENAME))
 }
 
-fn is_recognized_backup(filename: &str) -> bool {
-    (filename.starts_with(BACKUP_PREFIX) || filename.starts_with(LEGACY_BACKUP_PREFIX))
-        && filename.ends_with(".db")
+// ---------------------------------------------------------------------------
+// Filename classification
+// ---------------------------------------------------------------------------
+
+/// Classify a backup filename. Returns `None` for anything we did not write.
+fn backup_kind(filename: &str) -> Option<&'static str> {
+    if !filename.ends_with(".db") {
+        return None;
+    }
+    if filename.starts_with(BACKUP_PREFIX) || filename.starts_with(LEGACY_BACKUP_PREFIX) {
+        Some("regular")
+    } else if filename.starts_with(PRE_RESTORE_PREFIX) {
+        Some("pre_restore")
+    } else if filename.starts_with(PRE_SQLCIPHER_PREFIX) {
+        Some("pre_sqlcipher")
+    } else if filename.starts_with(PRE_REKEY_PREFIX) {
+        Some("pre_rekey")
+    } else {
+        None
+    }
+}
+
+fn is_regular_backup(filename: &str) -> bool {
+    backup_kind(filename) == Some("regular")
 }
 
 fn is_pre_restore_backup(filename: &str) -> bool {
-    filename.starts_with(PRE_RESTORE_PREFIX) && filename.ends_with(".db")
+    backup_kind(filename) == Some("pre_restore")
+}
+
+/// Every backup-shaped file we are willing to list, restore, or delete.
+fn is_recognized_backup(filename: &str) -> bool {
+    backup_kind(filename).is_some()
 }
 
 fn validate_backup_filename(filename: &str) -> Result<(), String> {
@@ -78,193 +189,407 @@ fn validate_backup_filename(filename: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Flush WAL into the main DB file so a plain `fs::copy` captures a consistent
-/// snapshot. Uses the already-authenticated pool — opening a side connection
-/// without the SQLCipher key would just fail with `file is not a database`,
-/// since after the SQLCipher migration there's no readable key-less view.
-/// Failures here are non-fatal — WAL replay on the restored copy still
-/// produces a usable database.
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
 async fn checkpoint_wal(pool: &SqlitePool) {
-    let _ = pool.execute("PRAGMA wal_checkpoint(TRUNCATE);").await;
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
+        .execute(pool)
+        .await;
 }
 
-#[tauri::command]
-pub async fn create_backup(app_handle: tauri::AppHandle, db: State<'_, DbState>) -> Result<String, String> {
-    let db_path = get_db_path(&app_handle)?;
+/// Create a new rotating backup and return its full path.
+///
+/// This is the internal entry point used both by the `create_backup` command
+/// and by the master-password change flow (which needs the path of the snapshot
+/// it can roll back to).
+pub async fn create_backup_inner(
+    app_handle: &tauri::AppHandle,
+    db: &DbState,
+) -> Result<PathBuf, String> {
+    let db_path = get_db_path(app_handle)?;
     if !db_path.exists() {
         return Err("Database file not found".into());
     }
 
-    // Best-effort WAL flush. Silent if the pool isn't open (caller not
-    // authenticated) — the copy is still safe, just may miss the last
-    // WAL-resident write, which SQLCipher replays on next open anyway.
-    if let Ok(pool) = db.get() {
-        checkpoint_wal(&pool).await;
+    // Fold the WAL back into the main file first: a plain file copy would
+    // otherwise miss everything still sitting in `glyph.db-wal`.
+    let pool = db.get().ok();
+    if let Some(pool) = pool.as_ref() {
+        checkpoint_wal(pool).await;
     }
 
-    let backups_dir = get_backups_dir(&app_handle)?;
-    let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-    let backup_filename = format!("{}{}.db", BACKUP_PREFIX, timestamp);
-    let backup_path = backups_dir.join(&backup_filename);
+    let backups_dir = get_backups_dir(app_handle)?;
+    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let backup_path = backups_dir.join(format!("{}{}.db", BACKUP_PREFIX, stamp));
 
-    fs::copy(&db_path, &backup_path).map_err(crate::errors::redact_io)?;
-    restrict_file_perms(&backup_path);
+    crate::database::snapshot_to_file(pool.as_ref(), &db_path, &backup_path).await?;
+    cleanup_old_backups(&backups_dir, KEEP_REGULAR_BACKUPS);
+    Ok(backup_path)
+}
 
-    cleanup_old_backups(&backups_dir, 5)?;
-    Ok(backup_filename)
+/// Internal: create a `glyph_pre_rekey_<ts>.db` snapshot and return its path.
+///
+/// The rekey flow needs a snapshot that the normal 5-file rotation will never
+/// evict, because it is the only way back if a rekey goes wrong halfway.
+pub async fn create_pre_rekey_snapshot(
+    app_handle: &tauri::AppHandle,
+    db: &DbState,
+) -> Result<PathBuf, String> {
+    let db_path = get_db_path(app_handle)?;
+    if !db_path.exists() {
+        return Err("Database file not found".into());
+    }
+    let pool = db.get().ok();
+    if let Some(pool) = pool.as_ref() {
+        checkpoint_wal(pool).await;
+    }
+
+    let backups_dir = get_backups_dir(app_handle)?;
+    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let snapshot_path = backups_dir.join(format!("{}{}.db", PRE_REKEY_PREFIX, stamp));
+    crate::database::snapshot_to_file(pool.as_ref(), &db_path, &snapshot_path).await?;
+    Ok(snapshot_path)
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn create_backup(
+    app_handle: tauri::AppHandle,
+    db: State<'_, DbState>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.require_authenticated()?;
+    let backup_path = create_backup_inner(&app_handle, db.inner()).await?;
+    let filename = backup_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid backup path".to_string())?;
+    Ok(filename)
 }
 
 #[tauri::command]
-pub async fn list_backups(app_handle: tauri::AppHandle) -> Result<Vec<BackupInfo>, String> {
+pub async fn list_backups(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<BackupInfo>, String> {
+    state.require_authenticated()?;
     let backups_dir = get_backups_dir(&app_handle)?;
-    let mut backups: Vec<BackupInfo> = Vec::new();
 
-    if let Ok(entries) = fs::read_dir(&backups_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Some(filename) = path.file_name().and_then(|n| n.to_str()) {
-                if is_recognized_backup(filename) {
-                    let metadata = fs::metadata(&path).ok();
-                    let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let modified = metadata
-                        .and_then(|m| m.modified().ok())
-                        .map(|t| {
-                            let datetime: chrono::DateTime<Local> = t.into();
-                            datetime.format("%Y-%m-%d %H:%M:%S").to_string()
-                        })
-                        .unwrap_or_default();
-
-                    backups.push(BackupInfo {
-                        filename: filename.to_string(),
-                        size,
-                        modified,
-                    });
-                }
-            }
+    let mut backups = Vec::new();
+    let entries = match fs::read_dir(&backups_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!(
+                "[glyph::fs] failed to read backups dir {}: {}",
+                backups_dir.display(),
+                e
+            );
+            return Ok(backups);
         }
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let filename = match path.file_name().and_then(|n| n.to_str()) {
+            Some(name) => name.to_string(),
+            None => continue,
+        };
+        let kind = match backup_kind(&filename) {
+            Some(kind) => kind,
+            None => continue,
+        };
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        let modified = metadata
+            .modified()
+            .map(|t| {
+                let dt: chrono::DateTime<Local> = t.into();
+                dt.format("%Y-%m-%d %H:%M:%S").to_string()
+            })
+            .unwrap_or_default();
+        backups.push(BackupInfo {
+            filename,
+            size: metadata.len(),
+            modified,
+            kind: kind.to_string(),
+        });
     }
 
     backups.sort_by(|a, b| b.filename.cmp(&a.filename));
     Ok(backups)
 }
 
-#[tauri::command]
-pub async fn restore_backup(app_handle: tauri::AppHandle, filename: String) -> Result<(), String> {
-    validate_backup_filename(&filename)?;
-
-    let backups_dir = get_backups_dir(&app_handle)?;
-    let backup_path = backups_dir.join(&filename);
-
-    let canonical_backup = backup_path.canonicalize().map_err(crate::errors::redact_io)?;
-    let canonical_dir = backups_dir.canonicalize().map_err(crate::errors::redact_io)?;
-    if !canonical_backup.starts_with(&canonical_dir) {
-        return Err("Invalid backup filename".into());
+/// Reject a file that clearly is not a database we wrote.
+///
+/// These are *sanity* checks for the realistic mistake — the user picked the
+/// wrong file, or a backup got truncated — not cryptographic proof. Proving a
+/// SQLCipher file is openable needs the passphrase, which this function does not
+/// have; the `pre_restore` snapshot taken before the swap is the safety net for
+/// anything that slips through.
+///
+/// Public so the restore drill can assert the header check directly against
+/// real files instead of trusting that the command wired it up.
+pub fn validate_restored_file(path: &Path) -> Result<(), String> {
+    let metadata = fs::metadata(path).map_err(|e| format!("read restored file: {}", e))?;
+    if metadata.len() == 0 {
+        return Err("Backup file is empty".into());
     }
-
-    if !backup_path.exists() {
-        return Err("Backup file not found".into());
+    if metadata.len() % DB_SIZE_GRANULARITY != 0 {
+        return Err("Backup file is not a valid database".into());
     }
+    // Read only the first block: a vault can be hundreds of megabytes, and
+    // `fs::read` would pull the whole file into RAM just to inspect 16 bytes.
+    let mut head = [0u8; 512];
+    let read = {
+        use std::io::Read;
+        let mut file = fs::File::open(path).map_err(|e| format!("read restored file: {}", e))?;
+        file.read(&mut head)
+            .map_err(|e| format!("read restored file: {}", e))?
+    };
+    if read < PLAINTEXT_SQLITE_MAGIC.len() {
+        return Err("Backup file is not a valid database".into());
+    }
+    // An encrypted SQLCipher file has a random-looking header, so seeing the
+    // plaintext SQLite magic here means the backup was never encrypted.
+    if &head[..PLAINTEXT_SQLITE_MAGIC.len()] == PLAINTEXT_SQLITE_MAGIC {
+        return Err("Backup file is not encrypted".into());
+    }
+    // Ciphertext is high-entropy: a run of identical bytes in the first block
+    // means this is padding (zero-filled, or a test pattern), not an encrypted
+    // page. Catches the "restored a preallocated/sparse file" mistake, which
+    // would otherwise lock the user out of their vault.
+    if head[..read].iter().all(|&b| b == head[0]) {
+        return Err("Backup file is not a valid database".into());
+    }
+    Ok(())
+}
 
-    let db_path = get_db_path(&app_handle)?;
-    let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-    let pre_restore_backup = backups_dir.join(format!("{}{}.db", PRE_RESTORE_PREFIX, timestamp));
+/// Core of `restore_backup`, with every Tauri handle stripped out so the whole
+/// flow can be driven against real files from an integration test.
+///
+/// The security-relevant behaviour lives here and not in the command wrapper:
+/// the header check (`validate_restored_file`) and the forced logout
+/// (`state.clear()`), which must happen on **both** the success and failure
+/// paths — the pool is closed either way, so leaving a key installed would
+/// advertise an unlocked vault whose pool cannot serve a single query.
+pub async fn restore_vault_from_backup(
+    db_path: &Path,
+    backups_dir: &Path,
+    backup_path: &Path,
+    db: &DbState,
+    state: &AppState,
+) -> Result<(), String> {
+    // Snapshot the current vault before we touch it. If the backup turns out to
+    // be junk, this is what we put back.
+    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let pre_restore_path = backups_dir.join(format!("{}{}.db", PRE_RESTORE_PREFIX, stamp));
+    let mut pre_restore_created = false;
+
     if db_path.exists() {
-        fs::copy(&db_path, &pre_restore_backup)
-            .map_err(crate::errors::redact_io)?;
-        restrict_file_perms(&pre_restore_backup);
+        let pool = db.get().ok();
+        if let Some(pool) = pool.as_ref() {
+            checkpoint_wal(pool).await;
+        }
+        crate::database::snapshot_to_file(pool.as_ref(), db_path, &pre_restore_path).await?;
+        pre_restore_created = true;
     }
 
-    fs::copy(&backup_path, &db_path)
-        .map_err(crate::errors::redact_io)?;
-    restrict_file_perms(&db_path);
+    // Stop the pool before swapping the file out from under it.
+    db.close().await;
 
+    // A WAL left over from the *current* database must not be replayed into the
+    // restored file.
+    crate::database::purge_sidecars(db_path);
+    fs::copy(backup_path, db_path).map_err(|e| format!("copy backup into place: {}", e))?;
+    crate::database::purge_sidecars(db_path);
+    restrict_file_perms(db_path).map_err(|e| format!("restrict restored db permissions: {}", e))?;
+
+    if let Err(reason) = validate_restored_file(db_path) {
+        eprintln!("[glyph::backup] restore rejected: {}", reason);
+        // Locked either way: the pool is gone, so a surviving key would lie.
+        state.clear();
+        if pre_restore_created {
+            match rollback_pre_restore(db_path, &pre_restore_path) {
+                Ok(()) => {
+                    return Err(format!(
+                        "Backup is not a valid vault ({})，已自动回滚到修改前状态",
+                        reason
+                    ))
+                }
+                Err(rollback_err) => {
+                    return Err(format!(
+                        "Backup is not a valid vault ({}) and rollback failed ({}); snapshot kept at {}",
+                        reason,
+                        rollback_err,
+                        pre_restore_path.display()
+                    ))
+                }
+            }
+        }
+        return Err(format!("Backup is not a valid vault ({})", reason));
+    }
+
+    // The vault must be re-unlocked with the restored file's own password, so
+    // drop the in-memory key and leave the pool closed.
+    state.clear();
     Ok(())
 }
 
 #[tauri::command]
-pub async fn open_backup_dir(app_handle: tauri::AppHandle) -> Result<(), String> {
+pub async fn restore_backup(
+    app_handle: tauri::AppHandle,
+    filename: String,
+    db: State<'_, DbState>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.require_authenticated()?;
+    validate_backup_filename(&filename)?;
+
     let backups_dir = get_backups_dir(&app_handle)?;
-    if !backups_dir.exists() {
-        std::fs::create_dir_all(&backups_dir).map_err(crate::errors::redact_io)?;
+    let backup_path = backups_dir.join(&filename);
+    let canonical_backup = backup_path
+        .canonicalize()
+        .map_err(|_| "Backup file not found".to_string())?;
+    let canonical_dir = backups_dir
+        .canonicalize()
+        .map_err(|e| format!("resolve backups dir: {}", e))?;
+    if !canonical_backup.starts_with(&canonical_dir) {
+        return Err("Invalid backup filename".into());
     }
+    if !canonical_backup.exists() {
+        return Err("Backup file not found".into());
+    }
+
+    let db_path = get_db_path(&app_handle)?;
+    restore_vault_from_backup(&db_path, &backups_dir, &canonical_backup, &db, &state).await
+}
+
+/// Put the pre-restore snapshot back after a rejected restore.
+fn rollback_pre_restore(db_path: &Path, pre_restore_path: &Path) -> Result<(), String> {
+    if !pre_restore_path.exists() {
+        return Err("pre-restore snapshot missing".into());
+    }
+    crate::database::purge_sidecars(db_path);
+    fs::copy(pre_restore_path, db_path).map_err(|e| format!("copy pre-restore snapshot: {}", e))?;
+    crate::database::purge_sidecars(db_path);
+    restrict_file_perms(db_path).map_err(|e| format!("restrict restored db permissions: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_backup_dir(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.require_authenticated()?;
+    let backups_dir = get_backups_dir(&app_handle)?;
 
     #[cfg(target_os = "macos")]
     let cmd = "open";
     #[cfg(target_os = "windows")]
     let cmd = "explorer";
-    #[cfg(target_os = "linux")]
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let cmd = "xdg-open";
 
     std::process::Command::new(cmd)
         .arg(&backups_dir)
         .spawn()
-        .map_err(crate::errors::redact_io)?;
-
+        .map_err(|e| format!("failed to open backup dir: {}", e))?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn delete_backup(app_handle: tauri::AppHandle, filename: String) -> Result<(), String> {
+pub async fn delete_backup(
+    app_handle: tauri::AppHandle,
+    filename: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.require_authenticated()?;
     validate_backup_filename(&filename)?;
 
     let backups_dir = get_backups_dir(&app_handle)?;
     let backup_path = backups_dir.join(&filename);
-
-    let canonical_backup = backup_path.canonicalize().map_err(crate::errors::redact_io)?;
-    let canonical_dir = backups_dir.canonicalize().map_err(crate::errors::redact_io)?;
+    let canonical_backup = backup_path
+        .canonicalize()
+        .map_err(|_| "Backup file not found".to_string())?;
+    let canonical_dir = backups_dir
+        .canonicalize()
+        .map_err(|e| format!("resolve backups dir: {}", e))?;
     if !canonical_backup.starts_with(&canonical_dir) {
         return Err("Invalid backup filename".into());
     }
-
-    if !backup_path.exists() {
+    if !canonical_backup.exists() {
         return Err("Backup file not found".into());
     }
 
-    fs::remove_file(&backup_path)
-        .map_err(crate::errors::redact_io)?;
-
+    fs::remove_file(&canonical_backup).map_err(|e| format!("delete backup: {}", e))?;
     Ok(())
 }
 
-/// Sort by mtime (newest first) and keep `keep_count` most-recent files matching `predicate`.
-/// Sorting by mtime — not filename — survives prefix changes (e.g. legacy vs. glyph) and
-/// timezone-formatted filenames that don't sort lexicographically.
+// ---------------------------------------------------------------------------
+// Rotation
+// ---------------------------------------------------------------------------
+
 fn cleanup_old<F: Fn(&str) -> bool>(
-    backups_dir: &PathBuf,
+    backups_dir: &Path,
     keep_count: usize,
     predicate: F,
 ) -> Result<(), String> {
-    let mut files: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    let entries = fs::read_dir(backups_dir).map_err(|e| format!("read backups dir: {}", e))?;
 
-    if let Ok(entries) = fs::read_dir(backups_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(filename) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            if !predicate(filename) { continue; }
-            let mtime = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            files.push((path, mtime));
+    let mut files: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
         }
+        let name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(name) => name,
+            None => continue,
+        };
+        if !predicate(name) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        files.push((path, modified));
     }
 
-    // Newest first.
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    // Newest first; everything past `keep_count` gets removed.
+    files.sort_by_key(|b| std::cmp::Reverse(b.1));
 
     for (old_backup, _) in files.iter().skip(keep_count) {
-        let _ = fs::remove_file(old_backup);
+        if let Err(e) = fs::remove_file(old_backup) {
+            eprintln!(
+                "[glyph::fs] failed to remove old backup {}: {}",
+                old_backup.display(),
+                e
+            );
+        }
     }
-
     Ok(())
 }
 
-fn cleanup_old_backups(backups_dir: &PathBuf, keep_count: usize) -> Result<(), String> {
-    cleanup_old(backups_dir, keep_count, is_recognized_backup)?;
-    // pre_restore_ backups have their own retention quota so a heavy
-    // restore session doesn't evict normal backups.
-    cleanup_old(backups_dir, 10, is_pre_restore_backup)?;
-    Ok(())
+fn cleanup_old_backups(backups_dir: &Path, keep_count: usize) {
+    if let Err(e) = cleanup_old(backups_dir, keep_count, is_regular_backup) {
+        eprintln!("[glyph::backup] regular backup rotation failed: {}", e);
+    }
+    if let Err(e) = cleanup_old(backups_dir, KEEP_PRE_RESTORE_BACKUPS, is_pre_restore_backup) {
+        eprintln!("[glyph::backup] pre-restore rotation failed: {}", e);
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -272,4 +597,6 @@ pub struct BackupInfo {
     pub filename: String,
     pub size: u64,
     pub modified: String,
+    /// `regular` | `pre_restore` | `pre_sqlcipher` | `pre_rekey`
+    pub kind: String,
 }

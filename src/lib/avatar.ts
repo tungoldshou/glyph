@@ -5,7 +5,7 @@ export function avatarFor(title: string): {
     style: React.CSSProperties;
 } {
     const trimmed = title.trim();
-    const first = trimmed.charAt(0).toUpperCase() || "?";
+    const first = trimmed.charAt(0).toUpperCase() || '?';
     let hash = 0;
     for (let i = 0; i < trimmed.length; i++) {
         hash = (hash * 31 + trimmed.charCodeAt(i)) >>> 0;

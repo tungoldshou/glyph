@@ -1,14 +1,17 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
-mod backup;
-mod commands;
-mod database;
-mod encryption;
+// Modules are `pub` so the integration tests under `tests/` can drive the real
+// SQLCipher pool, snapshot and rekey code instead of reimplementing it against
+// mocks. Nothing outside this crate links against the library.
+pub mod backup;
+pub mod commands;
+pub mod database;
+pub mod encryption;
 #[cfg(test)]
 mod encryption_tests;
-mod errors;
-mod rekey;
-mod state;
+pub mod errors;
+pub mod rekey;
+pub mod state;
 use database::DbState;
 use state::AppState;
 
@@ -26,14 +29,14 @@ pub fn run() {
             // Ensure the data dir exists and the legacy migration ran. The DB
             // pool itself is opened lazily inside `login` so SQLCipher can set
             // its key before any read — see database::open_encrypted_pool.
-            database::ensure_data_dir(&handle).expect("failed to ensure data dir");
-
-            // Warm up Argon2 self-calibration off the UI thread so the first
-            // login derive doesn't pay the bench cost.
-            std::thread::spawn(|| {
-                let (m, t) = encryption::calibrated_argon2_params();
-                eprintln!("[glyph] argon2 calibrated: m={} KiB, t={}", m, t);
-            });
+            //
+            // A failure here must not abort startup: the UI still needs to come
+            // up so the user can see the error and (for a permissions problem on
+            // the data dir) fix it. Panicking in `setup` closes the window with
+            // no message at all.
+            if let Err(e) = database::ensure_data_dir(&handle) {
+                eprintln!("[glyph] failed to prepare data directory: {}", e);
+            }
 
             Ok(())
         })
@@ -50,7 +53,6 @@ pub fn run() {
             commands::get_entry,
             commands::delete_entry,
             commands::export_entries,
-            commands::import_entries,
             commands::change_master_password,
             commands::get_trash_entries,
             commands::restore_entry,
@@ -61,7 +63,6 @@ pub fn run() {
             backup::restore_backup,
             backup::delete_backup,
             backup::open_backup_dir,
-            commands::preview_import_entries,
             commands::preview_import_csv,
             commands::import_csv,
             rekey::needs_rekey_migration,

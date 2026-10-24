@@ -1,5 +1,5 @@
 use sqlx::Row;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 use zeroize::Zeroizing;
 
@@ -54,7 +54,10 @@ pub async fn reencrypt_vault(
         let pwd_enc: String = row.get("encrypted_password");
         let pwd_dec = Zeroizing::new(
             encryption::decrypt_aad(&pwd_enc, old_key.as_bytes(), &pwd_aad).map_err(|e| {
-                eprintln!("[glyph::crypto][rekey] decrypt password for entry {}: {}", id, e);
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt password for entry {}: {}",
+                    id, e
+                );
                 "CryptoError".to_string()
             })?,
         );
@@ -63,7 +66,10 @@ pub async fn reencrypt_vault(
         let notes_dec = match notes_enc {
             Some(enc) => Some(Zeroizing::new(
                 encryption::decrypt_aad(&enc, old_key.as_bytes(), &notes_aad).map_err(|e| {
-                    eprintln!("[glyph::crypto][rekey] decrypt notes for entry {}: {}", id, e);
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt notes for entry {}: {}",
+                        id, e
+                    );
                     "CryptoError".to_string()
                 })?,
             )),
@@ -74,7 +80,10 @@ pub async fn reencrypt_vault(
         let totp_dec = match totp_enc {
             Some(enc) => Some(Zeroizing::new(
                 encryption::decrypt_aad(&enc, old_key.as_bytes(), &totp_aad).map_err(|e| {
-                    eprintln!("[glyph::crypto][rekey] decrypt totp for entry {}: {}", id, e);
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt totp for entry {}: {}",
+                        id, e
+                    );
                     "CryptoError".to_string()
                 })?,
             )),
@@ -86,40 +95,70 @@ pub async fn reencrypt_vault(
         let title_raw: String = row.get("title");
         let title_clear = encryption::decrypt_required(&title_raw, old_key.as_bytes(), &title_aad)
             .map_err(|e| {
-                eprintln!("[glyph::crypto][rekey] decrypt title for entry {}: {}", id, e);
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt title for entry {}: {}",
+                    id, e
+                );
                 "CryptoError".to_string()
             })?;
-        let username_clear = encryption::maybe_decrypt(row.get("username"), old_key.as_bytes(), &username_aad)
-            .map_err(|e| {
-                eprintln!("[glyph::crypto][rekey] decrypt username for entry {}: {}", id, e);
-                "CryptoError".to_string()
-            })?;
+        let username_clear =
+            encryption::maybe_decrypt(row.get("username"), old_key.as_bytes(), &username_aad)
+                .map_err(|e| {
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt username for entry {}: {}",
+                        id, e
+                    );
+                    "CryptoError".to_string()
+                })?;
         let url_clear = encryption::maybe_decrypt(row.get("url"), old_key.as_bytes(), &url_aad)
             .map_err(|e| {
                 eprintln!("[glyph::crypto][rekey] decrypt url for entry {}: {}", id, e);
                 "CryptoError".to_string()
             })?;
-        let category_clear = encryption::maybe_decrypt(row.get("category"), old_key.as_bytes(), &category_aad)
-            .map_err(|e| {
-                eprintln!("[glyph::crypto][rekey] decrypt category for entry {}: {}", id, e);
-                "CryptoError".to_string()
-            })?;
+        let category_clear =
+            encryption::maybe_decrypt(row.get("category"), old_key.as_bytes(), &category_aad)
+                .map_err(|e| {
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt category for entry {}: {}",
+                        id, e
+                    );
+                    "CryptoError".to_string()
+                })?;
 
         let new_pwd_enc = encryption::encrypt_aad(&pwd_dec, new_key.as_bytes(), &pwd_aad)?;
         let new_notes_enc = match notes_dec {
-            Some(dec) => Some(encryption::encrypt_aad(&dec, new_key.as_bytes(), &notes_aad)?),
+            Some(dec) => Some(encryption::encrypt_aad(
+                &dec,
+                new_key.as_bytes(),
+                &notes_aad,
+            )?),
             None => None,
         };
         let new_totp_enc = match totp_dec {
-            Some(dec) => Some(encryption::encrypt_aad(&dec, new_key.as_bytes(), &totp_aad)?),
+            Some(dec) => Some(encryption::encrypt_aad(
+                &dec,
+                new_key.as_bytes(),
+                &totp_aad,
+            )?),
             None => None,
         };
         let new_title = encryption::encrypt_required(&title_clear, new_key.as_bytes(), &title_aad)?;
-        let new_username = encryption::maybe_encrypt(&username_clear, new_key.as_bytes(), &username_aad)?;
+        let new_username =
+            encryption::maybe_encrypt(&username_clear, new_key.as_bytes(), &username_aad)?;
         let new_url = encryption::maybe_encrypt(&url_clear, new_key.as_bytes(), &url_aad)?;
-        let new_category = encryption::maybe_encrypt(&category_clear, new_key.as_bytes(), &category_aad)?;
+        let new_category =
+            encryption::maybe_encrypt(&category_clear, new_key.as_bytes(), &category_aad)?;
 
-        updates.push((id, new_title, new_username, new_url, new_category, new_pwd_enc, new_notes_enc, new_totp_enc));
+        updates.push((
+            id,
+            new_title,
+            new_username,
+            new_url,
+            new_category,
+            new_pwd_enc,
+            new_notes_enc,
+            new_totp_enc,
+        ));
     }
 
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
@@ -132,8 +171,13 @@ pub async fn reencrypt_vault(
         .await
         .map_err(crate::errors::redact_db)?;
 
+    // Timestamps must match the RFC3339 format the rest of the app writes.
+    // `datetime('now')` produces "YYYY-MM-DD HH:MM:SS", which sorts and parses
+    // differently from `Utc::now().to_rfc3339()`.
+    let now = chrono::Utc::now().to_rfc3339();
+
     for (id, title, username, url, category, pwd, notes, totp) in updates {
-        sqlx::query("UPDATE entries SET title = ?, username = ?, url = ?, category = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, updated_at = datetime('now') WHERE id = ?")
+        sqlx::query("UPDATE entries SET title = ?, username = ?, url = ?, category = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, updated_at = ? WHERE id = ?")
             .bind(title)
             .bind(username)
             .bind(url)
@@ -141,6 +185,7 @@ pub async fn reencrypt_vault(
             .bind(pwd)
             .bind(notes)
             .bind(totp)
+            .bind(&now)
             .bind(id)
             .execute(&mut *tx)
             .await
@@ -148,6 +193,118 @@ pub async fn reencrypt_vault(
     }
 
     tx.commit().await.map_err(crate::errors::redact_db)?;
+    Ok(())
+}
+
+/// Everything the atomic rekey needs. Kept as a plain struct (no Tauri handles)
+/// so the whole flow can be exercised from an integration test against a real
+/// SQLCipher file.
+pub struct AtomicRekey<'a> {
+    pub db_path: &'a Path,
+    /// Snapshot taken *before* anything was touched; the only way back.
+    pub snapshot_path: &'a Path,
+    pub vault_id: &'a str,
+    pub old_password: &'a str,
+    pub new_password: &'a str,
+    pub old_key: &'a EncryptionKey,
+    pub new_key: &'a EncryptionKey,
+    pub new_hash: &'a str,
+    pub new_salt: &'a str,
+}
+
+/// Change the SQLCipher passphrase **and** re-encrypt every row, all-or-nothing.
+///
+/// Ordering is load-bearing:
+///
+/// 1. `PRAGMA rekey` first — it rewrites the file with the new passphrase.
+/// 2. Reopen with the **new** passphrase. This step is mandatory: after a rekey
+///    the existing pool still holds the old key and every read fails with
+///    `file is not a database`, so the column-level re-encrypt cannot run on it.
+/// 3. Re-encrypt every column from the old data key to the new one and swap
+///    `master_hash` / `key_salt` in one transaction.
+///
+/// If any of those fail, the snapshot is copied back over the database (with
+/// stale `-wal`/`-shm` sidecars purged first, otherwise SQLite replays the old
+/// WAL into the restored file and corrupts it) and the vault is reopened with
+/// the old passphrase. The caller's `state.key` is only replaced after success.
+pub async fn atomic_change_master_password(
+    db: &DbState,
+    rekey: &AtomicRekey<'_>,
+) -> Result<(), String> {
+    match run_rekey(db, rekey).await {
+        Ok(()) => Ok(()),
+        Err(reason) => {
+            eprintln!("[glyph::rekey] change failed, rolling back: {}", reason);
+            match rollback(db, rekey).await {
+                Ok(()) => Err(format!("{}，已自动回滚到修改前状态", reason)),
+                Err(rollback_err) => Err(format!(
+                    "{}；自动回滚失败（{}），备份文件位于 {}",
+                    reason,
+                    rollback_err,
+                    rekey.snapshot_path.display()
+                )),
+            }
+        }
+    }
+}
+
+async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> {
+    // Start from a clean slate: whatever pool is live holds the old key.
+    db.close().await;
+
+    // --- Step 1: rekey the file itself -------------------------------------
+    let pool = crate::database::open_encrypted_pool(rekey.db_path, rekey.old_password, false)
+        .await
+        .map_err(|e| format!("reopen vault with current password: {}", e))?;
+
+    let rekey_sql = format!(
+        "PRAGMA rekey = {};",
+        crate::database::sqlcipher_pragma_key_literal(rekey.new_password)
+    );
+    if let Err(e) = sqlx::query(&rekey_sql).execute(&pool).await {
+        pool.close().await;
+        return Err(format!("rekey database file: {}", e));
+    }
+
+    // --- Step 2: reopen with the new passphrase ----------------------------
+    // The pool above is unusable now (it is still keyed with the old
+    // passphrase and SQLCipher cannot read a file rekeyed under it).
+    //
+    // Do NOT purge the sidecars here. In WAL mode `PRAGMA rekey` writes the new
+    // database header into the `-wal` file, so deleting it would throw away the
+    // rekey itself and leave a file that neither passphrase can open. Closing
+    // the pool is enough: SQLite checkpoints the WAL on the last connection.
+    pool.close().await;
+
+    let pool = crate::database::open_encrypted_pool(rekey.db_path, rekey.new_password, false)
+        .await
+        .map_err(|e| format!("reopen vault with new password: {}", e))?;
+
+    // --- Step 3: re-encrypt every column ----------------------------------
+    if let Err(e) = reencrypt_vault(
+        &pool,
+        rekey.vault_id,
+        rekey.new_hash,
+        rekey.new_salt,
+        rekey.old_key,
+        rekey.new_key,
+    )
+    .await
+    {
+        pool.close().await;
+        return Err(e);
+    }
+
+    db.set(pool);
+    Ok(())
+}
+
+async fn rollback(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> {
+    db.close().await;
+    let pool =
+        crate::database::restore_snapshot(rekey.db_path, rekey.snapshot_path, rekey.old_password)
+            .await?;
+    db.set(pool);
     Ok(())
 }
 
@@ -194,7 +351,7 @@ pub async fn migrate_to_v2_keys(
         return Err("Incorrect password".into());
     }
 
-    let backup_dir = snapshot_for_rekey(&app_handle)?;
+    let backup_dir = snapshot_for_rekey(&app_handle, &pool).await?;
 
     let old_key = EncryptionKey::new(encryption::derive_key(&password, &current_salt)?);
     let new_salt = encryption::generate_salt_v3();
@@ -203,26 +360,35 @@ pub async fn migrate_to_v2_keys(
 
     reencrypt_vault(&pool, &vault_id, &new_hash, &new_salt, &old_key, &new_key).await?;
 
-    *state.key.lock().unwrap() = Some(new_key);
+    state.set_key(new_key);
 
     Ok(backup_dir.to_string_lossy().to_string())
 }
 
-fn snapshot_for_rekey(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+/// Copy the vault into `Documents/Glyph-Rekey-Backup-<stamp>/` before a
+/// structural key change. Returns the directory so the UI can point the user at
+/// it if something later goes wrong.
+async fn snapshot_for_rekey(
+    app: &tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+) -> Result<PathBuf, String> {
     let db_path = crate::backup::get_db_path(app)?;
     if !db_path.exists() {
         return Err("Database file not found".into());
     }
 
-    let doc_dir = app.path().document_dir().map_err(crate::errors::redact_db)?;
+    let doc_dir = app
+        .path()
+        .document_dir()
+        .map_err(crate::errors::redact_db)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let target_dir = doc_dir.join(format!("Glyph-Rekey-Backup-{}", stamp));
-    std::fs::create_dir_all(&target_dir)
-        .map_err(crate::errors::redact_io)?;
+    std::fs::create_dir_all(&target_dir).map_err(crate::errors::redact_io)?;
+    crate::backup::restrict_dir_perms(&target_dir).map_err(crate::errors::redact_io)?;
 
     let target_file = target_dir.join("glyph.db");
-    std::fs::copy(&db_path, &target_file)
-        .map_err(crate::errors::redact_io)?;
+    // A consistent, same-key snapshot; also drops it to 0600 for us.
+    crate::database::snapshot_to_file(Some(pool), &db_path, &target_file).await?;
 
     Ok(target_dir)
 }

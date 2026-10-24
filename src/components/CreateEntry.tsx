@@ -1,17 +1,17 @@
-import { useState, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { ArrowLeft, Wand2, Save, Loader2 } from "lucide-react";
-import { useAppStore } from "../store";
-import { translations } from "@/lib/i18n";
-import PasswordGenerator from "./PasswordGenerator";
-import { checkPasswordStrength } from "@/lib/password";
-import { useCapsLock } from "@/hooks/useCapsLock";
-import { ArrowBigUp } from "lucide-react";
-import CategorySelector from "./CategorySelector";
-import { cn } from "@/lib/utils";
-import { createPortal } from "react-dom";
+import { useState, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { ArrowLeft, Wand2, Save, Loader2 } from 'lucide-react';
+import { useAppStore } from '../store';
+import { translations } from '@/lib/i18n';
+import PasswordGenerator from './PasswordGenerator';
+import { checkPasswordStrength } from '@/lib/password';
+import { useCapsLock } from '@/hooks/useCapsLock';
+import { ArrowBigUp } from 'lucide-react';
+import CategorySelector from './CategorySelector';
+import { cn } from '@/lib/utils';
+import { createPortal } from 'react-dom';
 
 interface CreateEntryProps {
     onBack: () => void;
@@ -21,7 +21,9 @@ interface CreateEntryProps {
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
     return (
         <div className="mb-5">
-            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">{title}</h3>
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">
+                {title}
+            </h3>
             <div className="border border-border rounded-lg bg-panel overflow-hidden">
                 {children}
             </div>
@@ -29,11 +31,20 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
     );
 }
 
-function Field({ label, required, children }: { label: string; required?: boolean; children: React.ReactNode }) {
+function Field({
+    label,
+    required,
+    children,
+}: {
+    label: string;
+    required?: boolean;
+    children: React.ReactNode;
+}) {
     return (
         <div className="flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
             <div className="w-20 shrink-0 text-[12px] text-muted-foreground">
-                {label}{required && <span className="text-destructive ml-0.5">*</span>}
+                {label}
+                {required && <span className="text-destructive ml-0.5">*</span>}
             </div>
             <div className="flex-1 min-w-0">{children}</div>
         </div>
@@ -41,15 +52,15 @@ function Field({ label, required, children }: { label: string; required?: boolea
 }
 
 export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
-    const [title, setTitle] = useState("");
-    const [username, setUsername] = useState("");
-    const [password, setPassword] = useState("");
-    const [url, setUrl] = useState("");
-    const [notes, setNotes] = useState("");
-    const [category, setCategory] = useState("login");
-    const [totpSecret, setTotpSecret] = useState("");
+    const [title, setTitle] = useState('');
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [url, setUrl] = useState('');
+    const [notes, setNotes] = useState('');
+    const [category, setCategory] = useState('login');
+    const [totpSecret, setTotpSecret] = useState('');
     const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
+    const [error, setError] = useState('');
     const [showGenerator, setShowGenerator] = useState(false);
     const generatorBtnRef = useRef<HTMLButtonElement>(null);
     const [generatorPos, setGeneratorPos] = useState({ top: 0, right: 0 });
@@ -69,9 +80,9 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
-        setError("");
+        setError('');
         try {
-            await invoke("create_entry", {
+            await invoke('create_entry', {
                 payload: {
                     title,
                     username: username || null,
@@ -80,8 +91,8 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                     totpSecretClear: totpSecret || null,
                     url: url || null,
                     category,
-                    isFavorite: false
-                }
+                    isFavorite: false,
+                },
             });
             onSuccess();
         } catch (err) {
@@ -95,13 +106,24 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
         <div className="h-full flex flex-col">
             <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-2.5">
-                    <Button variant="ghost" size="icon" onClick={onBack} className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1">
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={onBack}
+                        className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1"
+                    >
                         <ArrowLeft className="h-4 w-4" />
                     </Button>
-                    <h2 className="text-[20px] font-semibold tracking-tight">{t.dashboard.header_new}</h2>
+                    <h2 className="text-[20px] font-semibold tracking-tight">
+                        {t.dashboard.header_new}
+                    </h2>
                 </div>
                 <Button size="sm" onClick={handleSubmit} disabled={loading || !title}>
-                    {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Save className="h-3.5 w-3.5 mr-1.5" />}
+                    {loading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                    ) : (
+                        <Save className="h-3.5 w-3.5 mr-1.5" />
+                    )}
                     {loading ? t.create.button_saving : t.create.button_save}
                 </Button>
             </div>
@@ -111,7 +133,7 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                     <Field label={t.create.label_title} required>
                         <Input
                             value={title}
-                            onChange={e => setTitle(e.target.value)}
+                            onChange={(e) => setTitle(e.target.value)}
                             placeholder={t.create.placeholder_title}
                             required
                             className="h-8 text-[14px] font-medium"
@@ -119,13 +141,24 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                         />
                     </Field>
                     <Field label={t.create.label_username}>
-                        <Input value={username} onChange={e => setUsername(e.target.value)} placeholder={t.create.placeholder_username} className="h-8" />
+                        <Input
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            placeholder={t.create.placeholder_username}
+                            className="h-8"
+                        />
                     </Field>
                     <Field label={t.create.label_password}>
                         <div className="space-y-1.5">
                             <div className="flex gap-1.5 relative">
                                 <div className="relative flex-1">
-                                    <Input type="text" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" className={cn("h-8 font-mono", capsLock && "pr-8")} />
+                                    <Input
+                                        type="text"
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
+                                        placeholder="••••••••"
+                                        className={cn('h-8 font-mono', capsLock && 'pr-8')}
+                                    />
                                     {capsLock && (
                                         <span
                                             className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center rounded bg-yellow-500/15 text-yellow-600 dark:text-yellow-500 text-[10px] font-medium px-1 py-0.5"
@@ -140,38 +173,66 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                                     type="button"
                                     variant="outline"
                                     size="icon"
-                                    className={cn("h-8 w-8 shrink-0", showGenerator && "bg-accent")}
+                                    className={cn('h-8 w-8 shrink-0', showGenerator && 'bg-accent')}
                                     onClick={toggleGenerator}
                                 >
                                     <Wand2 className="h-3.5 w-3.5" />
                                 </Button>
-                                {showGenerator && createPortal(
-                                    <>
-                                        <div className="fixed inset-0 z-[9998]" onClick={() => setShowGenerator(false)} />
-                                        <div className="fixed z-[9999]" style={{ top: generatorPos.top, right: generatorPos.right }}>
-                                            <PasswordGenerator onSelect={(pwd) => { setPassword(pwd); setShowGenerator(false); }} />
-                                        </div>
-                                    </>,
-                                    document.body
-                                )}
+                                {showGenerator &&
+                                    createPortal(
+                                        <>
+                                            <div
+                                                className="fixed inset-0 z-[9998]"
+                                                onClick={() => setShowGenerator(false)}
+                                            />
+                                            <div
+                                                className="fixed z-[9999]"
+                                                style={{
+                                                    top: generatorPos.top,
+                                                    right: generatorPos.right,
+                                                }}
+                                            >
+                                                <PasswordGenerator
+                                                    onSelect={(pwd) => {
+                                                        setPassword(pwd);
+                                                        setShowGenerator(false);
+                                                    }}
+                                                />
+                                            </div>
+                                        </>,
+                                        document.body
+                                    )}
                             </div>
                             <div className="flex gap-0.5 h-0.5 rounded-full overflow-hidden">
                                 {[0, 1, 2, 3].map((level) => {
                                     const strength = checkPasswordStrength(password);
-                                    let color = "bg-border";
+                                    let color = 'bg-border';
                                     if (password.length > 0) {
-                                        if (strength === 0) color = level === 0 ? "bg-red-500" : "bg-border";
-                                        if (strength === 1) color = level <= 1 ? "bg-yellow-500" : "bg-border";
-                                        if (strength === 2) color = level <= 2 ? "bg-blue-500" : "bg-border";
-                                        if (strength === 3) color = "bg-green-500";
+                                        if (strength === 0)
+                                            color = level === 0 ? 'bg-red-500' : 'bg-border';
+                                        if (strength === 1)
+                                            color = level <= 1 ? 'bg-yellow-500' : 'bg-border';
+                                        if (strength === 2)
+                                            color = level <= 2 ? 'bg-blue-500' : 'bg-border';
+                                        if (strength === 3) color = 'bg-green-500';
                                     }
-                                    return <div key={level} className={cn("flex-1 transition-colors", color)} />;
+                                    return (
+                                        <div
+                                            key={level}
+                                            className={cn('flex-1 transition-colors', color)}
+                                        />
+                                    );
                                 })}
                             </div>
                         </div>
                     </Field>
                     <Field label={t.create.label_website}>
-                        <Input value={url} onChange={e => setUrl(e.target.value)} placeholder={t.create.placeholder_website} className="h-8" />
+                        <Input
+                            value={url}
+                            onChange={(e) => setUrl(e.target.value)}
+                            placeholder={t.create.placeholder_website}
+                            className="h-8"
+                        />
                     </Field>
                     <Field label={t.create.label_category}>
                         <CategorySelector value={category} onChange={setCategory} />
@@ -182,7 +243,9 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                     <Field label={t.create.label_totp}>
                         <Input
                             value={totpSecret}
-                            onChange={e => setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())}
+                            onChange={(e) =>
+                                setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())
+                            }
                             placeholder={t.create.placeholder_totp}
                             className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
                         />
@@ -194,7 +257,7 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                         <textarea
                             className="w-full bg-transparent text-[13.5px] focus-visible:outline-none resize-y min-h-[100px] leading-relaxed"
                             value={notes}
-                            onChange={e => setNotes(e.target.value)}
+                            onChange={(e) => setNotes(e.target.value)}
                             placeholder={t.create.placeholder_notes}
                         />
                     </div>

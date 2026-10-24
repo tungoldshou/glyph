@@ -7,18 +7,17 @@
   ],
   "permissions": [
     "core:default",
+    "core:app:allow-version",
     "opener:default",
     "core:window:allow-start-dragging",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
     "dialog:allow-save",
     "dialog:allow-open",
     "fs:allow-write-text-file",
-    "fs:allow-read-text-file",
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$APPDATA/**" },
-        { "path": "$APPLOCALDATA/**" },
         { "path": "$DOCUMENT/*.csv" },
         { "path": "$DOCUMENT/**/*.csv" },
         { "path": "$DOWNLOAD/*.csv" },

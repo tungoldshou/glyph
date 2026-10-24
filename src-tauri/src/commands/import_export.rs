@@ -1,12 +1,12 @@
 //! CSV import/export commands.
 
+use crate::database::DbState;
+use crate::encryption;
+use crate::state::AppState;
+use sqlx::Row;
+use std::path::Path;
 use tauri::State;
 use zeroize::Zeroizing;
-use std::path::Path;
-use crate::database::DbState;
-use crate::state::AppState;
-use crate::encryption;
-use sqlx::Row;
 
 /// Read a CSV file off-disk after sanity-checking the path. We accept any
 /// absolute path the user picks via Tauri's file dialog — the dialog plugin
@@ -26,7 +26,7 @@ fn read_csv_file(path: &Path) -> Result<String, String> {
 #[tauri::command]
 pub async fn export_entries(
     db: State<'_, DbState>,
-    state: State<'_, AppState>
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
@@ -41,8 +41,10 @@ pub async fn export_entries(
     let mut wtr = csv::Writer::from_writer(vec![]);
 
     // Write header
-    wtr.write_record(["title", "username", "password", "notes", "totp", "url", "category"])
-        .map_err(crate::errors::redact_db)?;
+    wtr.write_record([
+        "title", "username", "password", "notes", "totp", "url", "category",
+    ])
+    .map_err(crate::errors::redact_db)?;
 
     for row in rows {
         let id: String = row.get("id");
@@ -54,10 +56,23 @@ pub async fn export_entries(
         let encrypted_notes: Option<String> = row.get("encrypted_notes");
         let encrypted_totp_secret: Option<String> = row.get("encrypted_totp_secret");
 
-        let title = encryption::decrypt_required(&title_raw, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
-        let username = encryption::maybe_decrypt(username_raw, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
-        let url = encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
-        let category = encryption::maybe_decrypt(category_raw, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+        let title = encryption::decrypt_required(
+            &title_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "title"),
+        )?;
+        let username = encryption::maybe_decrypt(
+            username_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "username"),
+        )?;
+        let url =
+            encryption::maybe_decrypt(url_raw, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
+        let category = encryption::maybe_decrypt(
+            category_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "category"),
+        )?;
 
         let password = encryption::decrypt_aad(
             &encrypted_password,
@@ -65,19 +80,15 @@ pub async fn export_entries(
             &encryption::entry_aad(&id, "password"),
         )?;
         let notes = match encrypted_notes {
-            Some(n) => encryption::decrypt_aad(
-                &n,
-                key.as_bytes(),
-                &encryption::entry_aad(&id, "notes"),
-            )?,
+            Some(n) => {
+                encryption::decrypt_aad(&n, key.as_bytes(), &encryption::entry_aad(&id, "notes"))?
+            }
             None => "".to_string(),
         };
         let totp = match encrypted_totp_secret {
-            Some(t) => encryption::decrypt_aad(
-                &t,
-                key.as_bytes(),
-                &encryption::entry_aad(&id, "totp"),
-            )?,
+            Some(t) => {
+                encryption::decrypt_aad(&t, key.as_bytes(), &encryption::entry_aad(&id, "totp"))?
+            }
             None => "".to_string(),
         };
 
@@ -89,7 +100,8 @@ pub async fn export_entries(
             totp,
             url.unwrap_or_default(),
             category.unwrap_or_default(),
-        ]).map_err(crate::errors::redact_db)?;
+        ])
+        .map_err(crate::errors::redact_db)?;
     }
 
     let data = String::from_utf8(wtr.into_inner().map_err(crate::errors::redact_db)?)
@@ -123,7 +135,11 @@ pub struct ImportPreview {
 }
 
 fn opt_string(s: &str) -> Option<String> {
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 /// Path-based variant: reads the CSV in Rust to avoid the 4× IPC copy that the
@@ -138,24 +154,30 @@ pub async fn preview_import_csv(
     parse_preview(&csv_data)
 }
 
+/// Outcome of a CSV import. `skipped` counts malformed rows (too few columns,
+/// empty title, empty password); `duplicates` counts rows that matched an
+/// existing entry or an earlier row in the same file.
+///
+/// The old return type was a bare `usize`, which made "imported 0 of 500" look
+/// identical to "all 500 were already there" — the UI could not tell the user
+/// which had happened.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub imported: u32,
+    pub skipped: u32,
+    pub duplicates: u32,
+}
+
 #[tauri::command]
 pub async fn import_csv(
     path: String,
     db: State<'_, DbState>,
     state: State<'_, AppState>,
-) -> Result<usize, String> {
+) -> Result<ImportResult, String> {
     state.require_authenticated()?;
     let csv_data = Zeroizing::new(read_csv_file(Path::new(&path))?);
     import_csv_string(&csv_data, &db, &state).await
-}
-
-#[tauri::command]
-pub async fn preview_import_entries(
-    csv_data: String,
-    state: State<'_, AppState>,
-) -> Result<ImportPreview, String> {
-    state.require_authenticated()?;
-    parse_preview(&csv_data)
 }
 
 fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
@@ -167,22 +189,37 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
         let row_num = idx + 2; // header is row 1, data starts at row 2
         match result {
             Err(e) => {
-                errors.push(ImportPreviewError { row: row_num, message: e.to_string() });
+                errors.push(ImportPreviewError {
+                    row: row_num,
+                    message: e.to_string(),
+                });
                 continue;
             }
             Ok(record) => {
                 if record.len() < 3 {
-                    errors.push(ImportPreviewError { row: row_num, message: format!("Need at least 3 columns (title, username, password); got {}", record.len()) });
+                    errors.push(ImportPreviewError {
+                        row: row_num,
+                        message: format!(
+                            "Need at least 3 columns (title, username, password); got {}",
+                            record.len()
+                        ),
+                    });
                     continue;
                 }
                 let title = record.get(0).unwrap_or("").trim().to_string();
                 if title.is_empty() {
-                    errors.push(ImportPreviewError { row: row_num, message: "Title is empty".into() });
+                    errors.push(ImportPreviewError {
+                        row: row_num,
+                        message: "Title is empty".into(),
+                    });
                     continue;
                 }
                 let password = record.get(2).unwrap_or("");
                 if password.is_empty() {
-                    errors.push(ImportPreviewError { row: row_num, message: "Password is empty".into() });
+                    errors.push(ImportPreviewError {
+                        row: row_num,
+                        message: "Password is empty".into(),
+                    });
                     continue;
                 }
                 valid.push(ImportPreviewItem {
@@ -199,21 +236,11 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
     Ok(ImportPreview { valid, errors })
 }
 
-#[tauri::command]
-pub async fn import_entries(
-    csv_data: String,
-    db: State<'_, DbState>,
-    state: State<'_, AppState>
-) -> Result<usize, String> {
-    let csv_data = Zeroizing::new(csv_data);
-    import_csv_string(&csv_data, &db, &state).await
-}
-
 async fn import_csv_string(
     csv_data: &str,
     db: &State<'_, DbState>,
     state: &State<'_, AppState>,
-) -> Result<usize, String> {
+) -> Result<ImportResult, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
 
@@ -222,24 +249,76 @@ async fn import_csv_string(
         .await
         .map_err(crate::errors::redact_db)?;
 
+    // Identity for duplicate detection: (title, username) after decryption.
+    // Metadata columns may still hold legacy plaintext, so decrypt through the
+    // tolerant helpers rather than assuming ciphertext.
+    let existing = sqlx::query("SELECT id, title, username FROM entries")
+        .fetch_all(&pool)
+        .await
+        .map_err(crate::errors::redact_db)?;
+
+    let mut seen: std::collections::HashSet<(String, Option<String>)> =
+        std::collections::HashSet::with_capacity(existing.len());
+    for row in existing {
+        let id: String = row.get("id");
+        let title_raw: String = row.get("title");
+        let username_raw: Option<String> = row.get("username");
+        let title = encryption::decrypt_required(
+            &title_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "title"),
+        )
+        .unwrap_or_else(|_| title_raw.clone());
+        let username = encryption::maybe_decrypt(
+            username_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "username"),
+        )
+        .unwrap_or(None);
+        seen.insert((title, username));
+    }
+
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
-    let mut count = 0;
+    let mut imported: u32 = 0;
+    let mut skipped: u32 = 0;
+    let mut duplicates: u32 = 0;
 
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
-    // Skip bad rows silently — user already saw them in preview.
+    // Skip bad rows silently — user already saw them in preview — but count them
+    // so the caller can report "imported N, skipped M, M duplicates".
     for result in rdr.records() {
         let record = match result {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
         };
-        if record.len() < 3 { continue; }
+        if record.len() < 3 {
+            skipped += 1;
+            continue;
+        }
         let title = record.get(0).unwrap_or("").trim().to_string();
-        if title.is_empty() { continue; }
+        if title.is_empty() {
+            skipped += 1;
+            continue;
+        }
         let password_clear = Zeroizing::new(record.get(2).unwrap_or("").to_string());
-        if password_clear.is_empty() { continue; }
+        if password_clear.is_empty() {
+            skipped += 1;
+            continue;
+        }
 
         let username = record.get(1).and_then(opt_string);
+
+        // Re-importing the same CSV must not double every entry; that was the
+        // single most common way users ended up with a vault full of clones.
+        if !seen.insert((title.clone(), username.clone())) {
+            duplicates += 1;
+            continue;
+        }
+
         let notes_clear = record.get(3).and_then(opt_string).map(Zeroizing::new);
         let totp_secret_clear = record.get(4).and_then(opt_string).map(Zeroizing::new);
         let url = record.get(5).and_then(opt_string);
@@ -269,34 +348,49 @@ async fn import_csv_string(
             None => None,
         };
 
-        let enc_title = encryption::encrypt_required(&title, key.as_bytes(), &encryption::entry_aad(&id, "title"))?;
-        let enc_username = encryption::maybe_encrypt(&username, key.as_bytes(), &encryption::entry_aad(&id, "username"))?;
-        let enc_url = encryption::maybe_encrypt(&url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
-        let enc_category = encryption::maybe_encrypt(&category, key.as_bytes(), &encryption::entry_aad(&id, "category"))?;
+        let enc_title = encryption::encrypt_required(
+            &title,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "title"),
+        )?;
+        let enc_username = encryption::maybe_encrypt(
+            &username,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "username"),
+        )?;
+        let enc_url =
+            encryption::maybe_encrypt(&url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
+        let enc_category = encryption::maybe_encrypt(
+            &category,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "category"),
+        )?;
 
-        sqlx::query(
-            r#"
-            INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#
+        crate::commands::insert_entry_row(
+            &mut *tx,
+            &crate::commands::NewEntryRow {
+                id,
+                vault_id: vault_id.clone(),
+                title: enc_title,
+                username: enc_username,
+                encrypted_password,
+                encrypted_notes,
+                encrypted_totp_secret,
+                url: enc_url,
+                category: enc_category,
+                is_favorite: false,
+            },
         )
-        .bind(&id)
-        .bind(&vault_id)
-        .bind(enc_title)
-        .bind(enc_username)
-        .bind(encrypted_password)
-        .bind(encrypted_notes)
-        .bind(encrypted_totp_secret)
-        .bind(enc_url)
-        .bind(enc_category)
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::errors::redact_db)?;
+        .await?;
 
-        count += 1;
+        imported += 1;
     }
 
     tx.commit().await.map_err(crate::errors::redact_db)?;
 
-    Ok(count)
+    Ok(ImportResult {
+        imported,
+        skipped,
+        duplicates,
+    })
 }

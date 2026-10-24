@@ -1,15 +1,12 @@
 use argon2::{
-    password_hash::{
-        rand_core::OsRng,
-        PasswordHash, PasswordHasher, PasswordVerifier, SaltString
-    },
-    Algorithm, Argon2, Params, Version
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Algorithm, Argon2, Params, Version,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit, Payload},
-    ChaCha20Poly1305, Key, Nonce
+    ChaCha20Poly1305, Key, Nonce,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use rand::RngCore;
 
 /// Prefix marking the modern key-salt format. Anything not starting with this
@@ -62,7 +59,10 @@ pub fn calibrated_argon2_params() -> (u32, u32) {
         loop {
             let argon2 = argon2_with(m, t);
             let start = std::time::Instant::now();
-            if argon2.hash_password_into(password, &salt, &mut out).is_err() {
+            if argon2
+                .hash_password_into(password, &salt, &mut out)
+                .is_err()
+            {
                 return (m, t);
             }
             let elapsed = start.elapsed().as_millis();
@@ -113,8 +113,18 @@ fn parse_v3_body(body: &str) -> Result<(u32, u32, Vec<u8>), String> {
             .split_once('=')
             .ok_or_else(|| "Invalid v3 salt: malformed params".to_string())?;
         match k {
-            "m" => m = Some(v.parse().map_err(|_| "Invalid v3 salt: bad m".to_string())?),
-            "t" => t = Some(v.parse().map_err(|_| "Invalid v3 salt: bad t".to_string())?),
+            "m" => {
+                m = Some(
+                    v.parse()
+                        .map_err(|_| "Invalid v3 salt: bad m".to_string())?,
+                )
+            }
+            "t" => {
+                t = Some(
+                    v.parse()
+                        .map_err(|_| "Invalid v3 salt: bad t".to_string())?,
+                )
+            }
             _ => {}
         }
     }
@@ -130,12 +140,43 @@ fn parse_v3_body(body: &str) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((m, t, salt_bytes))
 }
 
+/// Minimum master-password length, in Unicode scalar values (not bytes), so
+/// CJK passphrases are not penalised against ASCII ones.
+const MASTER_PASSWORD_MIN_CHARS: usize = 8;
+
+/// Reject master passwords we are not willing to encrypt a vault with.
+///
+/// The NUL check is not cosmetic: the passphrase is embedded in a SQLCipher
+/// `PRAGMA key` literal, and a NUL byte would truncate that literal — the file
+/// would be rekeyed with a passphrase nobody can reproduce.
+pub fn validate_master_password(password: &str) -> Result<(), String> {
+    if password.contains('\0') {
+        return Err("Master password must not contain NUL characters".into());
+    }
+    if password.trim().is_empty() {
+        return Err("Master password must not be empty".into());
+    }
+    if password.chars().count() < MASTER_PASSWORD_MIN_CHARS {
+        return Err(format!(
+            "Master password must be at least {} characters",
+            MASTER_PASSWORD_MIN_CHARS
+        ));
+    }
+    Ok(())
+}
+
 /// Hash a master password for `master_hash` storage using strong Argon2 params.
 /// Stored format is a PHC string that embeds the params, so verification
 /// remains backwards-compatible with anything hashed before.
+///
+/// Uses the machine-calibrated cost parameters rather than the fixed floor, so
+/// the hash cost tracks the hardware (and matches what `generate_salt_v3`
+/// embeds in the salt). The params travel inside the PHC string, so
+/// `verify_password` keeps working for hashes made with older settings.
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
-    let password_hash = argon2_strong()
+    let (m_kib, t) = calibrated_argon2_params();
+    let password_hash = argon2_with(m_kib, t)
         .hash_password(password.as_bytes(), &salt)
         .map_err(|e| e.to_string())?;
     Ok(password_hash.to_string())
@@ -164,7 +205,8 @@ pub fn encrypt(data: &str, key: &[u8; 32]) -> Result<String, String> {
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
     let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
 
-    let ciphertext = cipher.encrypt(&nonce, data.as_bytes())
+    let ciphertext = cipher
+        .encrypt(&nonce, data.as_bytes())
         .map_err(|e| e.to_string())?;
 
     let mut combined = nonce.to_vec();
@@ -180,15 +222,20 @@ pub fn encrypt_aad(data: &str, key: &[u8; 32], aad: &[u8]) -> Result<String, Str
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
     let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
 
-    let payload = Payload { msg: data.as_bytes(), aad };
-    let ciphertext = cipher
-        .encrypt(&nonce, payload)
-        .map_err(|e| e.to_string())?;
+    let payload = Payload {
+        msg: data.as_bytes(),
+        aad,
+    };
+    let ciphertext = cipher.encrypt(&nonce, payload).map_err(|e| e.to_string())?;
 
     let mut combined = nonce.to_vec();
     combined.extend(ciphertext);
 
-    Ok(format!("{}{}", CIPHERTEXT_V1_PREFIX, BASE64.encode(combined)))
+    Ok(format!(
+        "{}{}",
+        CIPHERTEXT_V1_PREFIX,
+        BASE64.encode(combined)
+    ))
 }
 
 /// Legacy decrypt — used directly only as a fallback for pre-v1 ciphertext.
@@ -203,7 +250,8 @@ pub fn decrypt(encrypted_data: &str, key: &[u8; 32]) -> Result<String, String> {
     let ciphertext = &decoded[12..];
 
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-    let plaintext = cipher.decrypt(nonce, ciphertext)
+    let plaintext = cipher
+        .decrypt(nonce, ciphertext)
         .map_err(|e| e.to_string())?;
 
     String::from_utf8(plaintext).map_err(|e| e.to_string())
@@ -220,7 +268,10 @@ pub fn decrypt_aad(encrypted_data: &str, key: &[u8; 32], aad: &[u8]) -> Result<S
         }
         let nonce = Nonce::from_slice(&decoded[0..12]);
         let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
-        let payload = Payload { msg: &decoded[12..], aad };
+        let payload = Payload {
+            msg: &decoded[12..],
+            aad,
+        };
         let plaintext = cipher.decrypt(nonce, payload).map_err(|e| e.to_string())?;
         return String::from_utf8(plaintext).map_err(|e| e.to_string());
     }
@@ -301,6 +352,11 @@ pub fn decrypt_required(value: &str, key: &[u8; 32], aad: &[u8]) -> Result<Strin
     if value.starts_with(CIPHERTEXT_V1_PREFIX) {
         decrypt_aad(value, key, aad)
     } else {
+        // Legacy vault: this column was written before column-level encryption
+        // existed. Reading it back as-is is required for compatibility, but it
+        // means the value is sitting in the database in the clear — say so
+        // loudly so a support log makes the exposure visible.
+        eprintln!("[glyph::crypto] legacy plaintext field detected (rewrite on next save)");
         Ok(value.to_string())
     }
 }

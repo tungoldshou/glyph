@@ -1,16 +1,16 @@
-import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 
 export interface VaultEntry {
-    id: string
-    title: string
-    username?: string
-    url?: string
-    category?: string
-    is_favorite: boolean
-    deleted_at: string | null
-    created_at: string
-    updated_at: string
+    id: string;
+    title: string;
+    username?: string;
+    url?: string;
+    category?: string;
+    is_favorite: boolean;
+    deleted_at: string | null;
+    created_at: string;
+    updated_at: string;
 }
 
 export type SortMode = 'alpha' | 'recent';
@@ -57,5 +57,4 @@ export const useAppStore = create<AppState>()(
             }),
         }
     )
-)
-
+);

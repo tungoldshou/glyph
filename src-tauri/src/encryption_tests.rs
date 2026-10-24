@@ -36,9 +36,9 @@ fn test_encrypt_decrypt() {
 
     let plaintext = "This is a secret message!";
     let encrypted = encryption::encrypt(plaintext, &key).expect("encryption failed");
-    
+
     assert_ne!(plaintext, encrypted);
-    
+
     let decrypted = encryption::decrypt(&encrypted, &key).expect("decryption failed");
     assert_eq!(plaintext, decrypted);
 }

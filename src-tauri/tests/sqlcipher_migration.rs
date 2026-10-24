@@ -9,7 +9,7 @@
 
 use sqlx::{sqlite::SqliteConnectOptions, Executor, Row, SqlitePool};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 fn tmp_dir() -> PathBuf {
@@ -27,7 +27,7 @@ fn sqlcipher_pragma_key(passphrase: &str) -> String {
     format!("'{}'", passphrase.replace('\'', "''"))
 }
 
-async fn open_plaintext(path: &PathBuf) -> SqlitePool {
+async fn open_plaintext(path: &Path) -> SqlitePool {
     // create_if_missing must be `true` here even though we expect the file
     // to exist: SQLite carries this flag through to ATTACH, and a downstream
     // `ATTACH DATABASE '...' AS encrypted KEY ...` for a freshly-created
@@ -38,7 +38,7 @@ async fn open_plaintext(path: &PathBuf) -> SqlitePool {
     SqlitePool::connect_with(opts).await.unwrap()
 }
 
-async fn open_encrypted(path: &PathBuf, passphrase: &str) -> SqlitePool {
+async fn open_encrypted(path: &Path, passphrase: &str) -> SqlitePool {
     let url = format!("sqlite:{}", path.display());
     let opts = SqliteConnectOptions::from_str(&url)
         .unwrap()
@@ -47,7 +47,7 @@ async fn open_encrypted(path: &PathBuf, passphrase: &str) -> SqlitePool {
     SqlitePool::connect_with(opts).await.unwrap()
 }
 
-async fn migrate(plaintext: &PathBuf, passphrase: &str) {
+async fn migrate(plaintext: &Path, passphrase: &str) {
     let tmp = plaintext.with_extension("db.sqlcipher.tmp");
     if tmp.exists() {
         let _ = fs::remove_file(&tmp);
@@ -61,7 +61,9 @@ async fn migrate(plaintext: &PathBuf, passphrase: &str) {
         sqlcipher_pragma_key(passphrase)
     );
     conn.execute(attach.as_str()).await.unwrap();
-    conn.execute("SELECT sqlcipher_export('encrypted');").await.unwrap();
+    conn.execute("SELECT sqlcipher_export('encrypted');")
+        .await
+        .unwrap();
     conn.execute("DETACH DATABASE encrypted;").await.unwrap();
     drop(conn);
     pool.close().await;
@@ -80,8 +82,12 @@ async fn synthetic_plaintext_round_trips_through_sqlcipher() {
             .filename(&db)
             .create_if_missing(true);
         let pool = SqlitePool::connect_with(opts).await.unwrap();
-        pool.execute("CREATE TABLE smoke (k TEXT PRIMARY KEY, v TEXT);").await.unwrap();
-        pool.execute("INSERT INTO smoke VALUES ('hello', 'world'), ('foo', 'bar');").await.unwrap();
+        pool.execute("CREATE TABLE smoke (k TEXT PRIMARY KEY, v TEXT);")
+            .await
+            .unwrap();
+        pool.execute("INSERT INTO smoke VALUES ('hello', 'world'), ('foo', 'bar');")
+            .await
+            .unwrap();
         pool.close().await;
     }
 
@@ -94,7 +100,10 @@ async fn synthetic_plaintext_round_trips_through_sqlcipher() {
     use std::io::Read;
     let mut f = fs::File::open(&db).unwrap();
     f.read_exact(&mut header).unwrap();
-    assert_ne!(&header, b"SQLite format 3\x00", "file still looks like plaintext");
+    assert_ne!(
+        &header, b"SQLite format 3\x00",
+        "file still looks like plaintext"
+    );
 
     // Wrong key must fail authentication.
     let url = format!("sqlite:{}", db.display());
@@ -115,10 +124,13 @@ async fn synthetic_plaintext_round_trips_through_sqlcipher() {
         .fetch_all(&good)
         .await
         .unwrap();
-    assert_eq!(rows, vec![
-        ("foo".to_string(), "bar".to_string()),
-        ("hello".to_string(), "world".to_string()),
-    ]);
+    assert_eq!(
+        rows,
+        vec![
+            ("foo".to_string(), "bar".to_string()),
+            ("hello".to_string(), "world".to_string()),
+        ]
+    );
     good.close().await;
 
     let _ = fs::remove_dir_all(&dir);
@@ -133,7 +145,9 @@ async fn snapshot_plaintext_round_trips_when_snapshot_provided() {
         return;
     };
     let snapshot = PathBuf::from(snapshot);
-    if !snapshot.exists() { panic!("snapshot path does not exist: {:?}", snapshot); }
+    if !snapshot.exists() {
+        panic!("snapshot path does not exist: {:?}", snapshot);
+    }
 
     let dir = tmp_dir();
     let target = dir.join("glyph.db");

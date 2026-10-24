@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Intentionally minimal.
+
+  Glyph derives every key from the master password with Argon2id and keeps it in
+  memory only (see src-tauri/src/encryption.rs); it never reads or writes the
+  macOS Keychain. The `keychain-access-groups` entitlement that used to live here
+  was therefore dead weight and has been removed. The file is kept as a valid
+  (empty) plist so src-tauri/tauri.conf.json can keep referencing it if signing
+  ever needs to add real entitlements.
+-->
 <plist version="1.0">
 <dict>
-    <key>keychain-access-groups</key>
-    <array>
-        <string>$(AppIdentifierPrefix)com.glyph.app</string>
-    </array>
 </dict>
 </plist>
