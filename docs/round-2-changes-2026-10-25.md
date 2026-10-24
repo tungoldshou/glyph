@@ -4,7 +4,7 @@
 辅助函数。**低优先级项本轮一律未动**，处置判断见文末。
 
 - 基线提交：`4130305`（已 push）
-- 本轮状态：**已改完、已跑全部门禁、已提交（未推远端）**
+- 本轮状态：**已改完、已跑全部门禁、已提交并推送**
 - 改动范围：9 个文件修改 + 7 个文件新增，合计 `+2493 / −108`
 
 | 文件                                                      | 改动                                                                                  |
@@ -434,3 +434,58 @@ B9（`verify-login.sh` 口令走环境变量）。
 本轮不做，留作可选。
 B9 的判断：同一 UID 下 `ps -Ewww` 本来就能读到任何进程的环境变量，而能跑 `ps` 的人已经能
 直接读 `~/Library/Application Support/com.glyph.app/`。这是「比现状更好」而非「补上漏洞」，留作可选。
+
+---
+
+## ⑤ 数据目录本身也收紧到 0700（本轮追加，你要求）
+
+### 为什么还差这一处
+
+③ 之后，`glyph.db` 与 `-wal`/`-shm` 是 0600，`backups/` 是 0700 —— 里面的东西都锁住了。
+但再外面一层，`~/Library/Application Support/com.glyph.app/` 本身还是 `drwxr-xr-x`（0755），
+是同机其他用户唯一还能看见的一件事：**这里有一个金库目录，里面有这些文件名，最后动过是几点**。
+
+内容读不到，暴露的是元数据。既然 ③ 的目的就是「不对外宣告库在哪」，这一层不该留。
+
+### 改了什么
+
+| 位置                                              | 改动                                                                                                                                                                                                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src-tauri/src/database.rs`                       | 新增 `pub fn tighten_vault_dir_perms(db_path: &Path)`：取 `db_path.parent()`，`is_dir()` 不成立直接返回（**不创建**），否则 `restrict_dir_perms()` 设 0700；失败只 `eprintln`。返回 `()`，签名上就不可能成为启动/登录的失败路径 —— 与 ③ 同一套路 |
+| `src-tauri/src/database.rs` `ensure_data_dir`     | 在 `tighten_vault_file_perms` 之后调一次（覆盖旧版本留下的 0755）                                                                                                                                                                                |
+| `src-tauri/src/database.rs` `open_encrypted_pool` | 迁移跑完后调一次（覆盖 `register_user` 首次创建目录的时机）                                                                                                                                                                                      |
+| `src-tauri/tests/vault_permissions.rs`            | +3 个测试（见下）                                                                                                                                                                                                                                |
+
+### 前后行为差异
+
+- 之前：`~/Library/Application Support/com.glyph.app/` 是 0755，同机其他用户可以列出目录、看到 `glyph.db` / `backups/` 的存在与大小与修改时间（但读不到内容）。
+- 之后：0700，同机其他用户连目录都进不去。`backups/` 与 `glyph.db` 的既有权限不变。
+
+### 风险
+
+- **比 ③ 更低**。不涉及任何文件内容，也不涉及我们的写入路径 —— 只是目录的 mode 位。
+- 唯一能想到的实际影响：如果有别的工具以**其他用户身份**读这个目录（例如以 root 跑的系统备份、或同一台机器上另一个账号的同步客户端），会被拒。但这台机器是单机离线密码管理器，数据目录本来就该是私有的。
+- 不会影响 owner 自己的任何操作，包括应用内的「打开备份目录」（`open` 以同一用户身份跑）。
+- 失败模式与 ③ 相同（只读挂载、网络盘不支持 chmod）：按「失败只记日志」处理，不阻断启动或登录。
+
+### 回滚
+
+```bash
+git checkout 98c99df -- src-tauri/src/database.rs
+```
+
+（三处改动都在 `database.rs` 里；测试文件里新增的 3 个用例可用 `git checkout 98c99df -- src-tauri/tests/vault_permissions.rs` 一并回退。）
+手动恢复现场：`chmod 0755 "$HOME/Library/Application Support/com.glyph.app"`。
+
+### 测试，以及「这些测试真的会红吗」
+
+`src-tauri/tests/vault_permissions.rs` 新增 3 个用例：
+
+| 测试                                                           | 断言                                                      |
+| -------------------------------------------------------------- | --------------------------------------------------------- |
+| `a_newly_created_vault_directory_is_owner_only`                | 新建库后目录是 0700                                       |
+| `the_startup_sweep_tightens_a_legacy_world_readable_directory` | 手工把目录改成 0755，跑 sweep 后变 0700                   |
+| `the_directory_sweep_is_a_no_op_for_a_missing_path`            | 传给不存在的路径不报错、不创建目录、不改动上级目录的 mode |
+
+**变异验证**：把 `ensure_data_dir` 与 `open_encrypted_pool` 里两处 `tighten_vault_dir_perms` 调用都删掉，
+`a_newly_created_vault_directory_is_owner_only` 立刻 FAILED，报 `left: 493 right: 448`（0o755 vs 0o700）。恢复调用后 7 passed。

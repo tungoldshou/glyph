@@ -106,6 +106,7 @@ pub fn ensure_data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::E
     // reason. `login` narrows it again after opening the pool, which also
     // covers freshly created vaults.
     tighten_vault_file_perms(&db_path);
+    tighten_vault_dir_perms(&db_path);
 
     Ok(db_path)
 }
@@ -204,8 +205,10 @@ pub async fn open_encrypted_pool(
     sqlx::migrate!("./migrations").run(&pool).await?;
 
     // A vault created by `register_user` only appears once the pool opens, so
-    // this is the first moment it can be narrowed.
+    // this is the first moment it can be narrowed. The directory goes with it:
+    // on a fresh install this is also the first moment it exists.
     tighten_vault_file_perms(db_path);
+    tighten_vault_dir_perms(db_path);
 
     Ok(pool)
 }
@@ -252,6 +255,32 @@ pub fn tighten_vault_file_perms(db_path: &Path) {
         if sidecar.exists() {
             let _ = crate::backup::restrict_file_perms(&sidecar);
         }
+    }
+}
+
+/// Narrow the directory holding the vault to 0700.
+///
+/// With the vault at 0600 and `backups/` at 0700, the last thing still readable
+/// by other local users was the directory around them: the app (and Tauri before
+/// it) creates it with the process umask, which is 0755 on this machine. The
+/// contents were never exposed through it, but "there is a vault directory here,
+/// with these files, last touched at ..." was.
+///
+/// Infallible by signature, like the file sweep: a directory we cannot chmod is
+/// not a reason to fail startup or login.
+pub fn tighten_vault_dir_perms(db_path: &Path) {
+    let Some(dir) = db_path.parent() else {
+        return;
+    };
+    if !dir.is_dir() {
+        return;
+    }
+    if let Err(e) = crate::backup::restrict_dir_perms(dir) {
+        eprintln!(
+            "[glyph::fs] could not restrict vault directory permissions ({}): {}",
+            dir.display(),
+            e
+        );
     }
 }
 
