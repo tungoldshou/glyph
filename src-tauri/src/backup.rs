@@ -374,6 +374,33 @@ pub fn validate_restored_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copy `source_path` next to `db_path` and validate the copy.
+///
+/// Staging first is what makes a rejected restore harmless: the live database is
+/// still untouched when the header check runs, so picking the wrong file in the
+/// dialog cannot cost the user anything. Returns the staged path, which the
+/// caller must either install with `rename` or delete.
+fn stage_verified_backup(db_path: &Path, source_path: &Path) -> Result<PathBuf, String> {
+    let staged = db_path.with_extension("db.restore.tmp");
+    let _ = fs::remove_file(&staged);
+
+    let result = fs::copy(source_path, &staged)
+        .map_err(|e| format!("copy backup into place: {}", e))
+        .and_then(|_| {
+            restrict_file_perms(&staged)
+                .map_err(|e| format!("restrict restored db permissions: {}", e))
+        })
+        .and_then(|()| validate_restored_file(&staged));
+
+    match result {
+        Ok(()) => Ok(staged),
+        Err(e) => {
+            let _ = fs::remove_file(&staged);
+            Err(e)
+        }
+    }
+}
+
 /// Core of `restore_backup`, with every Tauri handle stripped out so the whole
 /// flow can be driven against real files from an integration test.
 ///
@@ -407,37 +434,48 @@ pub async fn restore_vault_from_backup(
     // Stop the pool before swapping the file out from under it.
     db.close().await;
 
-    // A WAL left over from the *current* database must not be replayed into the
-    // restored file.
-    crate::database::purge_sidecars(db_path);
-    fs::copy(backup_path, db_path).map_err(|e| format!("copy backup into place: {}", e))?;
-    crate::database::purge_sidecars(db_path);
-    restrict_file_perms(db_path).map_err(|e| format!("restrict restored db permissions: {}", e))?;
+    // Validate a staged copy before the live file is touched: a backup that
+    // fails the header check is rejected here, having cost the user nothing. The
+    // key still goes, because the pool is already closed and a surviving key
+    // would advertise a vault that cannot serve a single query.
+    let staged = match stage_verified_backup(db_path, backup_path) {
+        Ok(staged) => staged,
+        Err(reason) => {
+            eprintln!(
+                "[glyph::backup] restore rejected before touching the vault: {}",
+                reason
+            );
+            state.clear();
+            return Err(reason);
+        }
+    };
 
-    if let Err(reason) = validate_restored_file(db_path) {
-        eprintln!("[glyph::backup] restore rejected: {}", reason);
-        // Locked either way: the pool is gone, so a surviving key would lie.
+    // From here the live database is replaced, so *every* failure has to funnel
+    // through the rollback below. The WAL from the *current* database must not be
+    // replayed into the file we are putting down, so it is purged first — which
+    // also means recent commits now live only in the `pre_restore` snapshot.
+    crate::database::purge_sidecars(db_path);
+    let installed = fs::rename(&staged, db_path);
+
+    if let Err(install_err) = installed {
+        let _ = fs::remove_file(&staged);
+        let reason = format!("put restored database in place: {}", install_err);
+        eprintln!("[glyph::backup] restore failed: {}", reason);
         state.clear();
         if pre_restore_created {
-            match rollback_pre_restore(db_path, &pre_restore_path) {
-                Ok(()) => {
-                    return Err(format!(
-                        "Backup is not a valid vault ({})，已自动回滚到修改前状态",
-                        reason
-                    ))
-                }
-                Err(rollback_err) => {
-                    return Err(format!(
-                        "Backup is not a valid vault ({}) and rollback failed ({}); snapshot kept at {}",
-                        reason,
-                        rollback_err,
-                        pre_restore_path.display()
-                    ))
-                }
-            }
+            return Err(match rollback_pre_restore(db_path, &pre_restore_path) {
+                Ok(()) => format!("{}，已自动回滚到修改前状态", reason),
+                Err(rollback_err) => format!(
+                    "{} and rollback failed ({}); snapshot kept at {}",
+                    reason,
+                    rollback_err,
+                    pre_restore_path.display()
+                ),
+            });
         }
-        return Err(format!("Backup is not a valid vault ({})", reason));
+        return Err(reason);
     }
+    crate::database::purge_sidecars(db_path);
 
     // The vault must be re-unlocked with the restored file's own password, so
     // drop the in-memory key and leave the pool closed.

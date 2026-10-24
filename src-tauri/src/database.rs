@@ -242,13 +242,39 @@ pub fn purge_sidecars(db_path: &Path) -> usize {
     removed
 }
 
+/// `PRAGMA wal_checkpoint(TRUNCATE)`, reporting whether it actually finished.
+///
+/// The pragma returns one row `(busy, log, checkpointed)`. A non-zero `busy`
+/// means a reader held the WAL open, so the main file is **not** up to date —
+/// which matters because the file-copy fallback in [`snapshot_to_file`] reads
+/// that main file and would silently drop everything left in `-wal`.
+async fn checkpoint_all(pool: &SqlitePool) -> bool {
+    match sqlx::query("PRAGMA wal_checkpoint(TRUNCATE);")
+        .fetch_one(pool)
+        .await
+    {
+        Ok(row) => sqlx::Row::try_get::<i64, _>(&row, "busy")
+            .map(|busy| busy == 0)
+            .unwrap_or(false),
+        Err(e) => {
+            eprintln!("[glyph::db] wal checkpoint failed: {}", e);
+            false
+        }
+    }
+}
+
 /// Write a consistent copy of the live database to `dest`.
 ///
 /// `VACUUM INTO` is preferred: it produces a transactionally consistent,
 /// already-encrypted-with-the-same-key snapshot without needing the pool to be
 /// closed. It refuses to overwrite an existing file, so `dest` is removed first.
-/// When no pool is available (vault still locked) we fall back to a plain file
-/// copy, which is the best we can do.
+///
+/// The plain-file fallback is only taken when it cannot lose anything: the WAL
+/// must first be folded into the main file. `SqlitePool::close()` does *not*
+/// checkpoint, so a raw copy of a live database can come out missing every
+/// commit still sitting in `-wal` — a backup that looks valid and has lost the
+/// user's most recent writes. Rather than write that, we fail and say so; a
+/// backup that refuses to be created is recoverable, a silently empty one is not.
 pub async fn snapshot_to_file(
     pool: Option<&SqlitePool>,
     db_path: &Path,
@@ -280,6 +306,20 @@ pub async fn snapshot_to_file(
     };
 
     if vacuum_result.is_err() {
+        let safe_to_copy = match pool {
+            Some(pool) => checkpoint_all(pool).await,
+            // No pool to checkpoint through: a plain copy is only safe when
+            // there is no WAL that could be holding unmerged commits.
+            None => !sidecar_path(db_path, "-wal").exists(),
+        };
+        if !safe_to_copy {
+            return Err(
+                "Could not create a consistent snapshot: VACUUM INTO failed and the WAL \
+                 could not be checkpointed, so a file copy would be missing recent writes. \
+                 No backup was written."
+                    .into(),
+            );
+        }
         fs::copy(db_path, dest).map_err(|e| format!("copy database snapshot: {}", e))?;
     }
 
