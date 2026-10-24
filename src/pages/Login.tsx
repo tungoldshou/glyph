@@ -3,12 +3,29 @@ import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ArrowRight, Eye, EyeOff, ArrowBigUp } from 'lucide-react';
+import {
+    AlertTriangle,
+    ArchiveRestore,
+    ArrowRight,
+    Check,
+    Eye,
+    EyeOff,
+    ArrowBigUp,
+    Loader2,
+    RotateCw,
+    X,
+} from 'lucide-react';
 import { translations } from '@/lib/i18n';
 import { toast } from 'sonner';
 import { checkPasswordStrength } from '@/lib/password';
 import { cn } from '@/lib/utils';
 import { useCapsLock } from '@/hooks/useCapsLock';
+import {
+    backupKindLabel,
+    formatBackupSize,
+    isBackupRestorable,
+    type BackupInfo,
+} from '@/lib/backup';
 
 interface LoginProps {
     isSetup: boolean;
@@ -23,6 +40,16 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
     const [vaultCorrupted, setVaultCorrupted] = useState(false);
     const [loading, setLoading] = useState(false);
     const [statusMsg, setStatusMsg] = useState('');
+    // Disaster recovery: the vault is locked here, which is the only state in
+    // which a snapshot can replace it without first unlocking the old vault.
+    const [showRestore, setShowRestore] = useState(false);
+    const [restoreBackups, setRestoreBackups] = useState<BackupInfo[]>([]);
+    const [restoreLoading, setRestoreLoading] = useState(false);
+    const [restoreListError, setRestoreListError] = useState('');
+    const [restoreTarget, setRestoreTarget] = useState<BackupInfo | null>(null);
+    const [restoring, setRestoring] = useState(false);
+    const [restoreError, setRestoreError] = useState('');
+    const [restoredFile, setRestoredFile] = useState('');
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const language = useAppStore((state) => state.language);
     const t = translations[language];
@@ -101,8 +128,90 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
         }
     };
 
+    // A restore closes the pool and replaces the file underneath it. Letting a
+    // login start while that is in flight would hand the restore a pool to close
+    // and leave the UI believing it is unlocked, so the two are made mutually
+    // exclusive here rather than relying on the modal covering the button.
     const canSubmit =
-        !loading && !!password && (!isSetup || (password.length >= 8 && password === confirm));
+        !loading &&
+        !showRestore &&
+        !restoring &&
+        !!password &&
+        (!isSetup || (password.length >= 8 && password === confirm));
+
+    const loadRestoreBackups = async () => {
+        setRestoreLoading(true);
+        setRestoreListError('');
+        try {
+            const list = await invoke<BackupInfo[]>('list_backups_for_recovery');
+            setRestoreBackups(list ?? []);
+        } catch (e) {
+            // An older build without the recovery command must not take the
+            // login screen down with it: report it and stay locked.
+            const message = String(e);
+            setRestoreBackups([]);
+            setRestoreListError(message);
+            toast.error(message);
+        } finally {
+            setRestoreLoading(false);
+        }
+    };
+
+    const openRestore = () => {
+        setShowRestore(true);
+        setRestoreTarget(null);
+        setRestoreError('');
+        setRestoredFile('');
+        setRestoreBackups([]);
+        setRestoreListError('');
+        void loadRestoreBackups();
+    };
+
+    const closeRestore = () => {
+        if (restoring) return;
+        const replacedVault = !!restoredFile;
+        setShowRestore(false);
+        setRestoreTarget(null);
+        setRestoreError('');
+        setRestoredFile('');
+        // Restoring while the app still believed there was no vault (setup
+        // screen) means a vault now exists: the login form is the right screen,
+        // not "Create Vault". In login mode onSuccess is a no-op.
+        if (replacedVault && isSetup) onSuccess();
+    };
+
+    const handleRestore = async () => {
+        if (!restoreTarget || restoring) return;
+        const filename = restoreTarget.filename;
+        setRestoring(true);
+        setRestoreError('');
+        try {
+            await invoke('restore_backup_for_recovery', { filename });
+            setRestoredFile(filename);
+            setRestoreTarget(null);
+            // The vault on disk is a different vault now, so anything typed for
+            // the old one is wrong by definition. Never sign in automatically.
+            setPassword('');
+            setConfirm('');
+            setError('');
+            setVaultCorrupted(false);
+            setStatusMsg('');
+            toast.success(t.login.restore_success_toast.replace('{filename}', filename), {
+                duration: 6000,
+            });
+        } catch (e) {
+            // The backend locks the vault on both paths, so the login screen is
+            // still the correct place to be — just report what went wrong.
+            setRestoreError(String(e));
+        } finally {
+            setRestoring(false);
+        }
+    };
+
+    const unrestorableHint = (kind: BackupInfo['kind']) =>
+        kind === 'pre_sqlcipher'
+            ? t.login.restore_unrestorable_pre_sqlcipher
+            : t.login.restore_unrestorable_generic;
 
     return (
         <div
@@ -245,6 +354,16 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                         </div>
                     )}
                 </form>
+
+                <button
+                    type="button"
+                    className="mt-5 inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground/70 hover:text-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                    onClick={openRestore}
+                    disabled={loading}
+                >
+                    <ArchiveRestore className="h-3 w-3" />
+                    {t.login.restore_link}
+                </button>
             </main>
 
             <footer className="absolute bottom-6 w-full text-center z-10">
@@ -252,6 +371,223 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                     {t.login.footer}
                 </p>
             </footer>
+
+            {showRestore && (
+                <div
+                    className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
+                    onClick={() => !restoring && closeRestore()}
+                >
+                    <div
+                        className="bg-card border border-border rounded-lg w-full max-w-lg flex flex-col max-h-[80vh]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-border shrink-0">
+                            <div className="min-w-0">
+                                <h3 className="text-[14px] font-semibold">
+                                    {t.login.restore_title}
+                                </h3>
+                                <p className="text-[11.5px] text-muted-foreground mt-0.5">
+                                    {t.login.restore_subtitle}
+                                </p>
+                            </div>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground shrink-0"
+                                onClick={closeRestore}
+                                disabled={restoring}
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </Button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto px-5 py-4">
+                            {restoredFile ? (
+                                <div className="flex items-start gap-3">
+                                    <div className="h-8 w-8 rounded-full bg-green-500/10 flex items-center justify-center shrink-0 mt-0.5">
+                                        <Check className="h-4 w-4 text-green-600 dark:text-green-500" />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <h4 className="text-[13.5px] font-medium">
+                                            {t.login.restore_done_title}
+                                        </h4>
+                                        <p className="text-[12px] text-muted-foreground mt-1.5 leading-relaxed">
+                                            {t.login.restore_done_message.replace(
+                                                '{filename}',
+                                                restoredFile
+                                            )}
+                                        </p>
+                                        <p className="text-[11.5px] text-muted-foreground/80 mt-2 leading-relaxed">
+                                            {t.login.restore_done_note}
+                                        </p>
+                                    </div>
+                                </div>
+                            ) : restoreTarget ? (
+                                <div>
+                                    <div className="flex items-start gap-3">
+                                        <div className="h-8 w-8 rounded-full bg-destructive/10 flex items-center justify-center shrink-0 mt-0.5">
+                                            <AlertTriangle className="h-4 w-4 text-destructive" />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <h4 className="text-[13.5px] font-semibold">
+                                                {t.login.restore_confirm_title}
+                                            </h4>
+                                            <p className="text-[12.5px] text-muted-foreground mt-1.5 leading-relaxed">
+                                                {t.login.restore_confirm_message.replace(
+                                                    '{filename}',
+                                                    restoreTarget.filename
+                                                )}
+                                            </p>
+                                            <p className="text-[12px] text-destructive/90 mt-2 leading-relaxed">
+                                                {t.login.restore_confirm_warning}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    {restoreError && (
+                                        <div className="mt-3 rounded-md border border-destructive/25 bg-destructive/8 px-3 py-2">
+                                            <p className="text-[12px] text-destructive break-words">
+                                                {restoreError}
+                                            </p>
+                                            <p className="text-[11.5px] text-muted-foreground mt-1 leading-relaxed">
+                                                {t.login.restore_failed_hint}
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : restoreLoading ? (
+                                <div className="flex items-center justify-center py-8 text-muted-foreground">
+                                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                                    <span className="text-[12.5px]">{t.login.restore_loading}</span>
+                                </div>
+                            ) : restoreListError ? (
+                                <div>
+                                    <div className="rounded-md border border-destructive/25 bg-destructive/8 px-3 py-2.5">
+                                        <p className="text-[12px] font-medium text-destructive">
+                                            {t.login.restore_list_failed}
+                                        </p>
+                                        <p className="text-[11.5px] text-muted-foreground mt-1 break-words font-mono">
+                                            {restoreListError}
+                                        </p>
+                                    </div>
+                                    <div className="flex justify-center mt-3">
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-7 px-3 text-[12px]"
+                                            onClick={loadRestoreBackups}
+                                        >
+                                            <RotateCw className="h-3 w-3 mr-1.5" />
+                                            {t.common.retry}
+                                        </Button>
+                                    </div>
+                                </div>
+                            ) : restoreBackups.length === 0 ? (
+                                <div className="py-8 text-center">
+                                    <p className="text-[12.5px] text-muted-foreground">
+                                        {t.login.restore_empty}
+                                    </p>
+                                    <p className="text-[11.5px] text-muted-foreground/70 mt-1">
+                                        {t.login.restore_empty_hint}
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="space-y-1.5">
+                                    {restoreBackups.map((backup) => {
+                                        const restorable = isBackupRestorable(backup);
+                                        const kindLabel = backupKindLabel(backup.kind, t);
+                                        return (
+                                            <div
+                                                key={backup.filename}
+                                                className="border border-border rounded-md px-3 py-2.5"
+                                            >
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                    <div className="text-[12px] font-mono truncate text-foreground">
+                                                        {backup.filename}
+                                                    </div>
+                                                    {kindLabel && (
+                                                        <span className="text-[10px] text-muted-foreground bg-muted rounded px-1.5 py-0.5 shrink-0 whitespace-nowrap">
+                                                            {kindLabel}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="text-[11px] text-muted-foreground mt-0.5">
+                                                    {backup.modified} ·{' '}
+                                                    {formatBackupSize(backup.size)}
+                                                </div>
+                                                {!restorable && (
+                                                    <p className="text-[11.5px] text-destructive/90 mt-1.5 leading-relaxed">
+                                                        {unrestorableHint(backup.kind)}
+                                                    </p>
+                                                )}
+                                                <div className="flex justify-end mt-1.5">
+                                                    <Button
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-6 px-2.5 text-[11.5px]"
+                                                        disabled={!restorable}
+                                                        onClick={() => {
+                                                            setRestoreError('');
+                                                            setRestoreTarget(backup);
+                                                        }}
+                                                    >
+                                                        {t.login.restore_action}
+                                                    </Button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1.5 px-5 py-3 border-t border-border shrink-0">
+                            {restoredFile ? (
+                                <Button size="sm" onClick={closeRestore}>
+                                    {t.login.restore_done_action}
+                                </Button>
+                            ) : restoreTarget ? (
+                                <>
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={restoring}
+                                        onClick={() => {
+                                            setRestoreTarget(null);
+                                            setRestoreError('');
+                                        }}
+                                    >
+                                        {t.common.back}
+                                    </Button>
+                                    <Button
+                                        variant="destructive"
+                                        size="sm"
+                                        disabled={restoring}
+                                        onClick={handleRestore}
+                                    >
+                                        {restoring ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                            <>
+                                                <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
+                                                {t.login.restore_confirm_action}
+                                            </>
+                                        )}
+                                    </Button>
+                                </>
+                            ) : (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={closeRestore}
+                                    disabled={restoring}
+                                >
+                                    {t.common.cancel}
+                                </Button>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

@@ -262,3 +262,97 @@ async fn junk_backup_is_rejected_without_touching_the_vault() {
         "the staging file must be cleaned up on rejection"
     );
 }
+
+/// A snapshot taken while the vault was locked is a *pair*: the main file plus a
+/// `-wal` holding every commit that never made it into the main file.
+///
+/// Restoring such a snapshot must install both halves. Installing only the main
+/// file is the worst outcome the backup path can produce — a vault that opens,
+/// looks fine, and has silently lost its newest entries — and it is precisely the
+/// file a user picks to undo a bad restore.
+///
+/// This is the regression test for that bug: the staging step used to copy
+/// `source_path` alone and then purge the live sidecars, so the WAL was dropped
+/// after the main file had already replaced the vault.
+#[tokio::test]
+async fn restoring_a_snapshot_with_a_wal_keeps_the_commits_in_it() {
+    // Source vault, left open so its commits stay in the WAL. `seed_vault`
+    // closes its pool at the end, which checkpoints and removes the WAL — the
+    // opposite of what this test needs — so it is re-opened and kept alive while
+    // the snapshot is taken.
+    let src_dir = tmp_dir("wal-src");
+    let src_db_path = seed_vault(&src_dir).await;
+    let src_pool = database::open_encrypted_pool(&src_db_path, PASSWORD, false)
+        .await
+        .expect("re-open source vault");
+
+    // A commit made *after* the clean close above: this is the one that lives
+    // only in the WAL. Without it the main file would already be complete and
+    // the test could not tell a WAL-installing restore from a WAL-dropping one.
+    let vault_row = sqlx::query("SELECT id, key_salt FROM vaults LIMIT 1")
+        .fetch_one(&src_pool)
+        .await
+        .expect("read source vault row");
+    let src_vault_id: String = vault_row.get("id");
+    let src_key_salt: String = vault_row.get("key_salt");
+    let src_key = encryption::derive_key(PASSWORD, &src_key_salt).expect("derive source key");
+    let entry_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO entries (id, vault_id, title, encrypted_password, is_favorite) \
+         VALUES (?, ?, ?, ?, 0)",
+    )
+    .bind(&entry_id)
+    .bind(&src_vault_id)
+    .bind(
+        encryption::encrypt_required(
+            "wal-only-entry",
+            &src_key,
+            &encryption::entry_aad(&entry_id, "title"),
+        )
+        .unwrap(),
+    )
+    .bind(
+        encryption::encrypt_required(
+            "s3cret",
+            &src_key,
+            &encryption::entry_aad(&entry_id, "password"),
+        )
+        .unwrap(),
+    )
+    .execute(&src_pool)
+    .await
+    .expect("insert the WAL-only entry");
+
+    let backup_path = src_dir.join("glyph_backup_locked.db");
+    database::snapshot_to_file(None, &src_db_path, &backup_path)
+        .await
+        .expect("take a locked-mode snapshot");
+
+    assert!(
+        database::sidecar_path(&backup_path, "-wal").exists(),
+        "precondition: the locked-mode snapshot must carry a WAL, otherwise this test proves nothing"
+    );
+    drop(src_pool);
+
+    // Target vault that gets replaced.
+    let dst_dir = tmp_dir("wal-dst");
+    let dst_db_path = seed_vault(&dst_dir).await;
+    assert_eq!(entry_count(&dst_db_path).await, SEEDED_ENTRIES);
+
+    let (db, state) = unlocked(&dst_db_path).await;
+    backup::restore_vault_from_backup(&dst_db_path, &dst_dir, &backup_path, &db, &state)
+        .await
+        .expect("restore the WAL-carrying snapshot");
+
+    assert!(!state.is_unlocked(), "a restore must lock the session");
+
+    // If only the main file had been installed, this open would fail outright:
+    // the schema and every row live in the WAL, so the main file alone is a bare
+    // 4 KiB header.
+    assert_eq!(
+        entry_count(&dst_db_path).await,
+        SEEDED_ENTRIES + 1,
+        "the restored vault must contain the entry that lived only in the snapshot's WAL — \
+         dropping it is a silent partial restore, not a failed one"
+    );
+}

@@ -25,11 +25,39 @@ export const translations = {
             error_vault_corrupted: 'Vault could not be unlocked — the data appears to be damaged.',
             error_vault_corrupted_hint:
                 'Your master password no longer matches the encrypted data. Restore a snapshot from the backups folder, then try again.',
+            restore_link: 'Restore from backup',
+            restore_title: 'Restore vault from backup',
+            restore_subtitle:
+                'Only available while the vault is locked. Restoring replaces the current vault file.',
+            restore_loading: 'Loading backups…',
+            restore_empty: 'No backups found',
+            restore_empty_hint: 'Snapshots are kept in the app’s backups folder.',
+            restore_list_failed: 'Could not read the backup list',
+            restore_action: 'Restore',
+            restore_unrestorable_generic:
+                'This snapshot cannot be restored here — the vault check would refuse it.',
+            restore_unrestorable_pre_sqlcipher:
+                'This snapshot is an unencrypted pre-migration copy and cannot be restored here.',
+            restore_confirm_title: 'Replace the current vault?',
+            restore_confirm_message:
+                'Restoring "{filename}" replaces the vault file on disk. Glyph saves a snapshot of the current vault first, but from then on the app only opens the restored vault.',
+            restore_confirm_warning:
+                'You will need the master password that belonged to that snapshot — it may differ from the one you use now. If you no longer know it, you will be locked out.',
+            restore_confirm_action: 'Replace vault',
+            restore_failed_hint: 'The vault is still locked. You can try another snapshot.',
+            restore_success_toast: 'Vault restored from {filename}',
+            restore_done_title: 'Vault restored',
+            restore_done_message:
+                'The app will use the restored vault from now on ({filename}). Unlock it with the master password that belonged to that snapshot.',
+            restore_done_note:
+                'If a vault was already there, it was saved as a pre-restore snapshot before being replaced.',
+            restore_done_action: 'Continue to sign in',
         },
         common: {
             back: 'Back',
             save: 'Save',
             cancel: 'Cancel',
+            close: 'Close',
             retry: 'Retry',
             error: 'Error',
             edit: 'Edit',
@@ -174,6 +202,19 @@ export const translations = {
             backup_6hour: 'Every 6 hours',
             backup_24hour: 'Every 24 hours',
             no_backups: 'No backups yet',
+            import_rejected_title: 'Skipped rows',
+            import_rejected_subtitle: 'These rows were not imported into the vault.',
+            import_rejected_details: 'Details ({count})',
+            import_rejected_line: 'Line {line}',
+            import_rejected_untitled: '(no title)',
+            import_rejected_capped:
+                'The list stops at 200 rows; any further skipped rows are not shown.',
+            import_reason_duplicate:
+                'Duplicate — an entry with the same title, username, URL and password already exists',
+            import_reason_malformed: 'Malformed row — it could not be read as a CSV record',
+            import_reason_missing_title: 'Missing title',
+            import_reason_missing_password: 'Missing password',
+            import_reason_unknown: 'Skipped ({reason})',
         },
         detail: {
             updated: 'Updated',
@@ -227,11 +268,35 @@ export const translations = {
             error_vault_corrupted: '无法解锁保险库——数据似乎已损坏。',
             error_vault_corrupted_hint:
                 '主密码与加密数据已不匹配。请从 backups 目录恢复一份快照后重试。',
+            restore_link: '从备份恢复',
+            restore_title: '从备份恢复保险库',
+            restore_subtitle: '仅在保险库锁定时可用；恢复会替换当前的保险库文件。',
+            restore_loading: '正在读取备份…',
+            restore_empty: '没有找到备份',
+            restore_empty_hint: '快照保存在应用的备份目录中。',
+            restore_list_failed: '无法读取备份列表',
+            restore_action: '恢复',
+            restore_unrestorable_generic: '这份快照无法在此恢复——保险库校验会拒绝它。',
+            restore_unrestorable_pre_sqlcipher: '这是一份迁移前的未加密副本，无法在此恢复。',
+            restore_confirm_title: '替换当前保险库？',
+            restore_confirm_message:
+                '恢复「{filename}」会直接替换磁盘上的保险库文件。Glyph 会先为当前保险库保存一份快照，但此后应用只会打开恢复后的保险库。',
+            restore_confirm_warning:
+                '恢复后需要该快照当时的主密码才能解锁，它可能与你当前使用的密码不同。如果已经忘记，将无法再进入应用。',
+            restore_confirm_action: '替换保险库',
+            restore_failed_hint: '保险库仍处于锁定状态，可以换一个快照再试。',
+            restore_success_toast: '已从 {filename} 恢复保险库',
+            restore_done_title: '保险库已恢复',
+            restore_done_message:
+                '应用从现在起使用恢复后的保险库（{filename}）。请用该快照当时的主密码解锁。',
+            restore_done_note: '若原本已有保险库，替换前已为它保存一份「恢复前快照」。',
+            restore_done_action: '继续登录',
         },
         common: {
             back: '返回',
             save: '保存',
             cancel: '取消',
+            close: '关闭',
             retry: '重试',
             error: '错误',
             edit: '编辑',
@@ -375,6 +440,17 @@ export const translations = {
             backup_6hour: '每 6 小时',
             backup_24hour: '每 24 小时',
             no_backups: '暂无备份',
+            import_rejected_title: '未导入的行',
+            import_rejected_subtitle: '以下行没有导入到保险库中。',
+            import_rejected_details: '详情（{count}）',
+            import_rejected_line: '第 {line} 行',
+            import_rejected_untitled: '（无标题）',
+            import_rejected_capped: '列表最多显示 200 行，其余被跳过的行不再列出。',
+            import_reason_duplicate: '重复——已存在标题、用户名、网址和密码都相同的项目',
+            import_reason_malformed: '格式错误——无法按 CSV 记录解析该行',
+            import_reason_missing_title: '缺少标题',
+            import_reason_missing_password: '缺少密码',
+            import_reason_unknown: '已跳过（{reason}）',
         },
         detail: {
             updated: '更新于',

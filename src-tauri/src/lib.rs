@@ -61,6 +61,8 @@ pub fn run() {
             backup::create_backup,
             backup::list_backups,
             backup::restore_backup,
+            backup::list_backups_for_recovery,
+            backup::restore_backup_for_recovery,
             backup::delete_backup,
             backup::open_backup_dir,
             commands::preview_import_csv,

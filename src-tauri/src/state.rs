@@ -71,6 +71,18 @@ impl AppState {
         lock_recover(&self.key).is_some()
     }
 
+    /// The inverse of [`require_authenticated`], for the handful of commands that
+    /// only make sense on the lock screen (backup recovery). Guarding both ways
+    /// keeps a single command from being usable in the state it was not designed
+    /// for: recovery from inside a live session would swap the file out from
+    /// under the pool that is serving the UI.
+    pub fn require_locked(&self) -> Result<(), String> {
+        if self.is_unlocked() {
+            return Err("Vault is unlocked".into());
+        }
+        Ok(())
+    }
+
     /// Install a freshly derived key (login, register, rekey) and mark activity.
     pub fn set_key(&self, key: EncryptionKey) {
         *lock_recover(&self.key) = Some(key);

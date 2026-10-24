@@ -154,6 +154,31 @@ pub async fn preview_import_csv(
     parse_preview(&csv_data)
 }
 
+/// One CSV row that was not imported, and why.
+///
+/// The counts alone were not actionable: "120 duplicates" tells the user nothing
+/// about *which* of their rows vanished, so they cannot tell a real duplicate
+/// from a legitimate second account on the same site.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedRow {
+    /// 1-based CSV *record* number, counting the header as 1. This matches a
+    /// spreadsheet's row gutter for a file with one line per record; it is not a
+    /// byte-exact physical line number, because the reader folds blank lines and
+    /// lets quoted fields span several lines.
+    pub line: u32,
+    /// Machine token: `malformed` | `missing-title` | `missing-password` | `duplicate`.
+    pub reason: String,
+    pub title: String,
+    pub username: Option<String>,
+    pub url: Option<String>,
+}
+
+/// Cap on the per-row detail. A 50 MB CSV could otherwise produce a rejected
+/// list big enough to stall the IPC bridge and the DOM; the counts stay exact
+/// either way, so the UI can say "showing the first N".
+const MAX_REJECTED_DETAIL: usize = 200;
+
 /// Outcome of a CSV import. `skipped` counts malformed rows (too few columns,
 /// empty title, empty password); `duplicates` counts rows that matched an
 /// existing entry or an earlier row in the same file.
@@ -167,6 +192,49 @@ pub struct ImportResult {
     pub imported: u32,
     pub skipped: u32,
     pub duplicates: u32,
+    pub rejected: Vec<RejectedRow>,
+}
+
+/// Identity of an entry for duplicate detection: everything the user can see at
+/// a glance, not just two of the fields.
+///
+/// `(title, username)` alone made collisions routine — two `GitHub` rows for the
+/// same handle but different sites, or a rotated password on the same account,
+/// were silently swallowed and only surfaced as an anonymous counter.
+type EntryIdentity = (String, Option<String>, Option<String>, Option<String>);
+
+fn identity(
+    title: &str,
+    username: &Option<String>,
+    url: &Option<String>,
+    password: &Option<String>,
+) -> EntryIdentity {
+    (
+        title.to_string(),
+        username.clone(),
+        url.clone(),
+        password.clone(),
+    )
+}
+
+fn push_rejected(
+    rejected: &mut Vec<RejectedRow>,
+    line: u32,
+    reason: &str,
+    title: &str,
+    username: &Option<String>,
+    url: &Option<String>,
+) {
+    if rejected.len() >= MAX_REJECTED_DETAIL {
+        return;
+    }
+    rejected.push(RejectedRow {
+        line,
+        reason: reason.to_string(),
+        title: title.to_string(),
+        username: username.clone(),
+        url: url.clone(),
+    });
 }
 
 #[tauri::command]
@@ -243,98 +311,144 @@ async fn import_csv_string(
 ) -> Result<ImportResult, String> {
     let key = state.require_key()?;
     let pool = db.get()?;
+    import_csv_into(&pool, key.as_bytes(), csv_data).await
+}
 
+/// Core of the CSV import, with every Tauri handle stripped out.
+///
+/// Public so the dedupe rules can be exercised against a real encrypted database
+/// from an integration test: the command wrapper needs `State<'_, _>`, which an
+/// integration test cannot construct, and hand-copying the SQL into a test would
+/// keep passing after the production path changed.
+pub async fn import_csv_into(
+    pool: &sqlx::SqlitePool,
+    key: &[u8; 32],
+    csv_data: &str,
+) -> Result<ImportResult, String> {
     let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
-    // Identity for duplicate detection: (title, username) after decryption.
-    // Metadata columns may still hold legacy plaintext, so decrypt through the
-    // tolerant helpers rather than assuming ciphertext.
-    let existing = sqlx::query("SELECT id, title, username FROM entries")
-        .fetch_all(&pool)
+    // Identity for duplicate detection, taken after decryption. Metadata columns
+    // may still hold legacy plaintext, so decrypt through the tolerant helpers
+    // rather than assuming ciphertext.
+    let existing = sqlx::query("SELECT id, title, username, url, encrypted_password FROM entries")
+        .fetch_all(pool)
         .await
         .map_err(crate::errors::redact_db)?;
 
-    let mut seen: std::collections::HashSet<(String, Option<String>)> =
+    let mut seen: std::collections::HashSet<EntryIdentity> =
         std::collections::HashSet::with_capacity(existing.len());
     for row in existing {
         let id: String = row.get("id");
         let title_raw: String = row.get("title");
         let username_raw: Option<String> = row.get("username");
-        let title = encryption::decrypt_required(
-            &title_raw,
-            key.as_bytes(),
-            &encryption::entry_aad(&id, "title"),
+        let url_raw: Option<String> = row.get("url");
+        let encrypted_password: String = row.get("encrypted_password");
+
+        let title =
+            encryption::decrypt_required(&title_raw, key, &encryption::entry_aad(&id, "title"))
+                .unwrap_or_else(|_| title_raw.clone());
+        let username =
+            encryption::maybe_decrypt(username_raw, key, &encryption::entry_aad(&id, "username"))
+                .unwrap_or(None);
+        let url = encryption::maybe_decrypt(url_raw, key, &encryption::entry_aad(&id, "url"))
+            .unwrap_or(None);
+        // A password we cannot read cannot be compared, so it must not be used to
+        // claim a match. `None` never equals the `Some(..)` an incoming row always
+        // has, which means a corrupt row simply stops deduping instead of
+        // swallowing unrelated imports.
+        let password = encryption::decrypt_aad(
+            &encrypted_password,
+            key,
+            &encryption::entry_aad(&id, "password"),
         )
-        .unwrap_or_else(|_| title_raw.clone());
-        let username = encryption::maybe_decrypt(
-            username_raw,
-            key.as_bytes(),
-            &encryption::entry_aad(&id, "username"),
-        )
-        .unwrap_or(None);
-        seen.insert((title, username));
+        .ok();
+
+        seen.insert(identity(&title, &username, &url, &password));
     }
 
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
     let mut duplicates: u32 = 0;
+    let mut rejected: Vec<RejectedRow> = Vec::new();
 
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
-    // Skip bad rows silently — user already saw them in preview — but count them
-    // so the caller can report "imported N, skipped M, M duplicates".
-    for result in rdr.records() {
+    // Bad rows are skipped rather than aborting the whole import — the preview
+    // already showed them — but every one of them is reported individually so the
+    // user can fix the source file instead of guessing from a count.
+    for (idx, result) in rdr.records().enumerate() {
+        let line = idx as u32 + 2; // header is record 1, data starts at 2
         let record = match result {
             Ok(r) => r,
             Err(_) => {
                 skipped += 1;
+                push_rejected(&mut rejected, line, "malformed", "", &None, &None);
                 continue;
             }
         };
         if record.len() < 3 {
             skipped += 1;
+            let title = record.get(0).unwrap_or("").trim().to_string();
+            push_rejected(&mut rejected, line, "malformed", &title, &None, &None);
             continue;
         }
         let title = record.get(0).unwrap_or("").trim().to_string();
+        let username = record.get(1).and_then(opt_string);
+        let url = record.get(5).and_then(opt_string);
         if title.is_empty() {
             skipped += 1;
+            push_rejected(
+                &mut rejected,
+                line,
+                "missing-title",
+                &title,
+                &username,
+                &url,
+            );
             continue;
         }
         let password_clear = Zeroizing::new(record.get(2).unwrap_or("").to_string());
         if password_clear.is_empty() {
             skipped += 1;
+            push_rejected(
+                &mut rejected,
+                line,
+                "missing-password",
+                &title,
+                &username,
+                &url,
+            );
             continue;
         }
 
-        let username = record.get(1).and_then(opt_string);
-
         // Re-importing the same CSV must not double every entry; that was the
         // single most common way users ended up with a vault full of clones.
-        if !seen.insert((title.clone(), username.clone())) {
+        let incoming = identity(&title, &username, &url, &Some(password_clear.to_string()));
+        if !seen.insert(incoming) {
             duplicates += 1;
+            push_rejected(&mut rejected, line, "duplicate", &title, &username, &url);
             continue;
         }
 
         let notes_clear = record.get(3).and_then(opt_string).map(Zeroizing::new);
         let totp_secret_clear = record.get(4).and_then(opt_string).map(Zeroizing::new);
-        let url = record.get(5).and_then(opt_string);
         let category = record.get(6).and_then(opt_string);
 
         let id = uuid::Uuid::new_v4().to_string();
 
         let encrypted_password = encryption::encrypt_aad(
             &password_clear,
-            key.as_bytes(),
+            key,
             &encryption::entry_aad(&id, "password"),
         )?;
         let encrypted_notes = match notes_clear {
             Some(n) => Some(encryption::encrypt_aad(
                 &n,
-                key.as_bytes(),
+                key,
                 &encryption::entry_aad(&id, "notes"),
             )?),
             None => None,
@@ -342,29 +456,19 @@ async fn import_csv_string(
         let encrypted_totp_secret = match totp_secret_clear {
             Some(t) => Some(encryption::encrypt_aad(
                 &t,
-                key.as_bytes(),
+                key,
                 &encryption::entry_aad(&id, "totp"),
             )?),
             None => None,
         };
 
-        let enc_title = encryption::encrypt_required(
-            &title,
-            key.as_bytes(),
-            &encryption::entry_aad(&id, "title"),
-        )?;
-        let enc_username = encryption::maybe_encrypt(
-            &username,
-            key.as_bytes(),
-            &encryption::entry_aad(&id, "username"),
-        )?;
-        let enc_url =
-            encryption::maybe_encrypt(&url, key.as_bytes(), &encryption::entry_aad(&id, "url"))?;
-        let enc_category = encryption::maybe_encrypt(
-            &category,
-            key.as_bytes(),
-            &encryption::entry_aad(&id, "category"),
-        )?;
+        let enc_title =
+            encryption::encrypt_required(&title, key, &encryption::entry_aad(&id, "title"))?;
+        let enc_username =
+            encryption::maybe_encrypt(&username, key, &encryption::entry_aad(&id, "username"))?;
+        let enc_url = encryption::maybe_encrypt(&url, key, &encryption::entry_aad(&id, "url"))?;
+        let enc_category =
+            encryption::maybe_encrypt(&category, key, &encryption::entry_aad(&id, "category"))?;
 
         crate::commands::insert_entry_row(
             &mut *tx,
@@ -392,5 +496,6 @@ async fn import_csv_string(
         imported,
         skipped,
         duplicates,
+        rejected,
     })
 }

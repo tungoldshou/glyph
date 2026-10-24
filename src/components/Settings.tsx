@@ -12,8 +12,11 @@ import {
     Trash2,
     FolderOpen,
     AlertTriangle,
+    ChevronDown,
+    ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { backupKindLabel, type BackupInfo, type TranslationBundle } from '@/lib/backup';
 import { save, open } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { getVersion } from '@tauri-apps/api/app';
@@ -21,17 +24,24 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
-interface BackupInfo {
-    filename: string;
-    size: number;
-    modified: string;
-    kind?: 'regular' | 'pre_restore' | 'pre_sqlcipher' | 'pre_rekey';
-}
+/** Matches `MAX_REJECTED_DETAIL` in the Rust importer; the backend caps there. */
+const MAX_REJECTED_ROWS = 200;
 
 interface ImportResult {
     imported: number;
     skipped: number;
     duplicates: number;
+    /** Per-row detail, capped at 200 by the backend. Absent on older builds. */
+    rejected?: RejectedRow[];
+}
+
+/** One CSV record the importer refused, with the reason it was refused. */
+interface RejectedRow {
+    line: number;
+    reason: string;
+    title: string;
+    username?: string | null;
+    url?: string | null;
 }
 
 interface ImportPreviewItem {
@@ -83,20 +93,23 @@ function Row({
     );
 }
 
-function backupKindLabel(
-    kind: BackupInfo['kind'] | undefined,
-    t: (typeof translations)['en']
-): string {
-    switch (kind) {
-        case 'pre_restore':
-            return t.settings.backup_kind_pre_restore;
-        case 'pre_sqlcipher':
-            return t.settings.backup_kind_pre_sqlcipher;
-        case 'pre_rekey':
-            return t.settings.backup_kind_pre_rekey;
-        // "regular" and legacy backups without a kind need no badge.
+/**
+ * Turn the importer's machine token into a sentence. Unknown tokens are shown
+ * verbatim so a newer Rust side still says *something* instead of rendering an
+ * empty cell.
+ */
+function importRejectReason(token: string, t: TranslationBundle): string {
+    switch (token) {
+        case 'duplicate':
+            return t.settings.import_reason_duplicate;
+        case 'malformed':
+            return t.settings.import_reason_malformed;
+        case 'missing-title':
+            return t.settings.import_reason_missing_title;
+        case 'missing-password':
+            return t.settings.import_reason_missing_password;
         default:
-            return '';
+            return t.settings.import_reason_unknown.replace('{reason}', token);
     }
 }
 
@@ -121,8 +134,19 @@ export default function Settings() {
         path: string;
         preview: ImportPreview;
     } | null>(null);
+    // The toast carries the counts, but "60 skipped" is not actionable on its
+    // own — this holds the refused rows so the user can see which ones.
+    const [rejectedImport, setRejectedImport] = useState<ImportResult | null>(null);
+    const [showRejectedDetails, setShowRejectedDetails] = useState(true);
     const [showExportConfirm, setShowExportConfirm] = useState(false);
     const [appVersion, setAppVersion] = useState('');
+
+    const rejectedRows = rejectedImport?.rejected ?? [];
+    const rejectedTotal = (rejectedImport?.skipped ?? 0) + (rejectedImport?.duplicates ?? 0);
+    // The rows are capped by the backend, so the list can silently stop short of
+    // the counts; say so rather than letting the user assume these were all.
+    const rejectedCapped =
+        rejectedRows.length > MAX_REJECTED_ROWS || rejectedRows.length < rejectedTotal;
 
     useEffect(() => {
         invoke<BackupInfo[]>('list_backups').then(setBackupList).catch(console.error);
@@ -217,6 +241,12 @@ export default function Settings() {
                     .replace('{duplicates}', String(result.duplicates ?? 0))
             );
             setImportPreview(null);
+            // The preview is gone, so the refused rows need their own panel —
+            // otherwise the only trace of them is a number in a toast.
+            if ((result.rejected ?? []).length > 0) {
+                setShowRejectedDetails(true);
+                setRejectedImport(result);
+            }
         } catch (e) {
             toast.error(String(e));
         } finally {
@@ -755,6 +785,111 @@ export default function Settings() {
                                         )}
                                     </>
                                 )}
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {rejectedImport && (
+                <div
+                    className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
+                    onClick={() => setRejectedImport(null)}
+                >
+                    <div
+                        className="bg-card border border-border rounded-lg w-full max-w-lg flex flex-col max-h-[80vh]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between px-5 py-4 border-b border-border shrink-0">
+                            <div>
+                                <h3 className="text-[14px] font-semibold">
+                                    {t.settings.import_rejected_title}
+                                </h3>
+                                <p className="text-[11.5px] text-muted-foreground mt-0.5">
+                                    {t.settings.import_rejected_subtitle}
+                                </p>
+                            </div>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground"
+                                onClick={() => setRejectedImport(null)}
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </Button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+                            <p className="text-[12px] text-muted-foreground">
+                                {t.settings.import_result
+                                    .replace('{imported}', String(rejectedImport.imported ?? 0))
+                                    .replace('{skipped}', String(rejectedImport.skipped ?? 0))
+                                    .replace(
+                                        '{duplicates}',
+                                        String(rejectedImport.duplicates ?? 0)
+                                    )}
+                            </p>
+
+                            <div>
+                                <button
+                                    type="button"
+                                    className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors"
+                                    onClick={() => setShowRejectedDetails((v) => !v)}
+                                    aria-expanded={showRejectedDetails}
+                                >
+                                    {showRejectedDetails ? (
+                                        <ChevronDown className="h-3 w-3" />
+                                    ) : (
+                                        <ChevronRight className="h-3 w-3" />
+                                    )}
+                                    {t.settings.import_rejected_details.replace(
+                                        '{count}',
+                                        String(rejectedRows.length)
+                                    )}
+                                </button>
+
+                                {showRejectedDetails && (
+                                    <div className="mt-2 space-y-0.5 border border-border rounded-md divide-y divide-border">
+                                        {rejectedRows.slice(0, MAX_REJECTED_ROWS).map((row, i) => (
+                                            <div key={`${row.line}-${i}`} className="px-3 py-2">
+                                                <div className="flex items-baseline justify-between gap-2">
+                                                    <div className="text-[12.5px] truncate text-foreground">
+                                                        {row.title ||
+                                                            t.settings.import_rejected_untitled}
+                                                    </div>
+                                                    <span className="text-[10px] text-muted-foreground font-mono shrink-0">
+                                                        {t.settings.import_rejected_line.replace(
+                                                            '{line}',
+                                                            String(row.line)
+                                                        )}
+                                                    </span>
+                                                </div>
+                                                {(row.username || row.url) && (
+                                                    <div className="text-[11.5px] text-muted-foreground truncate mt-0.5">
+                                                        {[row.username, row.url]
+                                                            .filter(Boolean)
+                                                            .join(' · ')}
+                                                    </div>
+                                                )}
+                                                <div className="text-[11.5px] text-destructive/90 mt-0.5">
+                                                    {importRejectReason(row.reason, t)}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {rejectedCapped && (
+                                    <p className="text-[11px] text-muted-foreground/70 mt-1.5">
+                                        {t.settings.import_rejected_capped}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="flex justify-end px-5 py-3 border-t border-border shrink-0">
+                            <Button size="sm" onClick={() => setRejectedImport(null)}>
+                                {t.common.close}
                             </Button>
                         </div>
                     </div>

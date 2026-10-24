@@ -278,7 +278,24 @@ pub async fn list_backups(
     state: State<'_, AppState>,
 ) -> Result<Vec<BackupInfo>, String> {
     state.require_authenticated()?;
-    let backups_dir = get_backups_dir(&app_handle)?;
+    list_backup_files(&app_handle)
+}
+
+/// The same listing, available while the vault is **locked**, so the login
+/// screen can offer recovery. Kept separate from [`list_backups`] rather than
+/// loosening that one: an unlocked session should never be able to reach the
+/// locked-only path, and vice versa.
+#[tauri::command]
+pub async fn list_backups_for_recovery(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<BackupInfo>, String> {
+    state.require_locked()?;
+    list_backup_files(&app_handle)
+}
+
+fn list_backup_files(app_handle: &tauri::AppHandle) -> Result<Vec<BackupInfo>, String> {
+    let backups_dir = get_backups_dir(app_handle)?;
 
     let mut backups = Vec::new();
     let entries = match fs::read_dir(&backups_dir) {
@@ -322,6 +339,11 @@ pub async fn list_backups(
             size: metadata.len(),
             modified,
             kind: kind.to_string(),
+            // A cheap 16-byte read per file; it lets the UI grey out a backup
+            // that the restore path would refuse anyway (the plaintext
+            // pre-migration snapshot) instead of offering an action that can
+            // only fail.
+            restorable: validate_restored_file(&path).is_ok(),
         });
     }
 
@@ -380,9 +402,16 @@ pub fn validate_restored_file(path: &Path) -> Result<(), String> {
 /// still untouched when the header check runs, so picking the wrong file in the
 /// dialog cannot cost the user anything. Returns the staged path, which the
 /// caller must either install with `rename` or delete.
+///
+/// The source's `-wal` is staged alongside it when present. A snapshot taken
+/// while the vault was locked could not be checkpointed, so its most recent
+/// commits live in that WAL; installing the main file alone would put back a
+/// vault that is silently missing its newest entries, and report success.
 fn stage_verified_backup(db_path: &Path, source_path: &Path) -> Result<PathBuf, String> {
     let staged = db_path.with_extension("db.restore.tmp");
+    let staged_wal = crate::database::sidecar_path(&staged, "-wal");
     let _ = fs::remove_file(&staged);
+    let _ = fs::remove_file(&staged_wal);
 
     let result = fs::copy(source_path, &staged)
         .map_err(|e| format!("copy backup into place: {}", e))
@@ -390,13 +419,68 @@ fn stage_verified_backup(db_path: &Path, source_path: &Path) -> Result<PathBuf, 
             restrict_file_perms(&staged)
                 .map_err(|e| format!("restrict restored db permissions: {}", e))
         })
-        .and_then(|()| validate_restored_file(&staged));
+        .and_then(|()| validate_restored_file(&staged))
+        .and_then(|()| {
+            let source_wal = crate::database::sidecar_path(source_path, "-wal");
+            if !source_wal.exists() {
+                return Ok(());
+            }
+            fs::copy(&source_wal, &staged_wal)
+                .map_err(|e| format!("copy backup wal into place: {}", e))?;
+            restrict_file_perms(&staged_wal)
+                .map_err(|e| format!("restrict restored wal permissions: {}", e))
+        });
 
     match result {
         Ok(()) => Ok(staged),
         Err(e) => {
             let _ = fs::remove_file(&staged);
+            let _ = fs::remove_file(&staged_wal);
             Err(e)
+        }
+    }
+}
+
+/// Move the staged snapshot into place: the main file, then its WAL if it had
+/// one.
+///
+/// Both renames share one failure channel on purpose. A main file that lands
+/// without the WAL it belongs to is a vault missing its newest commits, which is
+/// exactly the state this whole path exists to avoid — so that case has to reach
+/// the caller's rollback, not be swallowed as a partial success.
+fn install_staged(db_path: &Path, staged: &Path) -> std::io::Result<()> {
+    fs::rename(staged, db_path)?;
+    let staged_wal = crate::database::sidecar_path(staged, "-wal");
+    if staged_wal.exists() {
+        fs::rename(&staged_wal, crate::database::sidecar_path(db_path, "-wal"))?;
+    }
+    Ok(())
+}
+
+/// Delete a backup together with the sidecars that belong to it.
+///
+/// A snapshot taken while the vault was locked is a *pair* (main + `-wal`), so
+/// deleting only the main file would leave an orphan WAL behind forever and, in
+/// the rotation case, quietly destroy a snapshot that was still meant to be
+/// restorable as a whole.
+fn remove_backup_file(path: &Path) {
+    if let Err(e) = fs::remove_file(path) {
+        eprintln!(
+            "[glyph::fs] failed to remove old backup {}: {}",
+            path.display(),
+            e
+        );
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = crate::database::sidecar_path(path, suffix);
+        if sidecar.exists() {
+            if let Err(e) = fs::remove_file(&sidecar) {
+                eprintln!(
+                    "[glyph::fs] failed to remove backup sidecar {}: {}",
+                    sidecar.display(),
+                    e
+                );
+            }
         }
     }
 }
@@ -455,10 +539,11 @@ pub async fn restore_vault_from_backup(
     // replayed into the file we are putting down, so it is purged first — which
     // also means recent commits now live only in the `pre_restore` snapshot.
     crate::database::purge_sidecars(db_path);
-    let installed = fs::rename(&staged, db_path);
+    let installed = install_staged(db_path, &staged);
 
     if let Err(install_err) = installed {
         let _ = fs::remove_file(&staged);
+        let _ = fs::remove_file(crate::database::sidecar_path(&staged, "-wal"));
         let reason = format!("put restored database in place: {}", install_err);
         eprintln!("[glyph::backup] restore failed: {}", reason);
         state.clear();
@@ -475,7 +560,9 @@ pub async fn restore_vault_from_backup(
         }
         return Err(reason);
     }
-    crate::database::purge_sidecars(db_path);
+
+    // No purge here: whatever sidecars exist now belong to the file we just
+    // installed, and on the locked path the `-wal` *is* the newest data.
 
     // The vault must be re-unlocked with the restored file's own password, so
     // drop the in-memory key and leave the pool closed.
@@ -491,10 +578,58 @@ pub async fn restore_backup(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.require_authenticated()?;
-    validate_backup_filename(&filename)?;
+    run_restore(&app_handle, &filename, &db, &state).await
+}
 
-    let backups_dir = get_backups_dir(&app_handle)?;
-    let backup_path = backups_dir.join(&filename);
+/// Restore a backup from the **login screen**, i.e. while the vault is locked.
+///
+/// This exists because the only restore entry point used to be inside Settings,
+/// which requires a successful login — so a user whose vault no longer opens had
+/// no way back in, even with a good backup sitting on disk. It is deliberately
+/// the *same* code path as [`restore_backup`]: one validator, one staging step,
+/// one rollback. A second implementation would be a second thing to get wrong.
+///
+/// Allowing this without a password is not a privilege escalation worth worrying
+/// about: the backup files live in the user's own app-data directory, and anyone
+/// who can click this button can also copy the files in Finder. The `pre_restore`
+/// snapshot still protects the live vault if the chosen backup turns out to be
+/// wrong.
+#[tauri::command]
+pub async fn restore_backup_for_recovery(
+    app_handle: tauri::AppHandle,
+    filename: String,
+    db: State<'_, DbState>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.require_locked()?;
+    run_restore(&app_handle, &filename, &db, &state).await
+}
+
+async fn run_restore(
+    app_handle: &tauri::AppHandle,
+    filename: &str,
+    db: &DbState,
+    state: &AppState,
+) -> Result<(), String> {
+    let (backups_dir, backup_path) = resolve_backup_path(app_handle, filename)?;
+    let db_path = get_db_path(app_handle)?;
+    restore_vault_from_backup(&db_path, &backups_dir, &backup_path, db, state).await
+}
+
+/// Validate a caller-supplied backup filename and resolve it to a real path
+/// inside the backups directory.
+///
+/// `validate_backup_filename` rejects traversal syntactically; the canonicalize
+/// comparison then rejects it again after symlinks are resolved, so a link
+/// planted in the backups directory cannot point the restore at `/etc/passwd`.
+fn resolve_backup_path(
+    app_handle: &tauri::AppHandle,
+    filename: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    validate_backup_filename(filename)?;
+
+    let backups_dir = get_backups_dir(app_handle)?;
+    let backup_path = backups_dir.join(filename);
     let canonical_backup = backup_path
         .canonicalize()
         .map_err(|_| "Backup file not found".to_string())?;
@@ -508,20 +643,19 @@ pub async fn restore_backup(
         return Err("Backup file not found".into());
     }
 
-    let db_path = get_db_path(&app_handle)?;
-    restore_vault_from_backup(&db_path, &backups_dir, &canonical_backup, &db, &state).await
+    Ok((backups_dir, canonical_backup))
 }
 
 /// Put the pre-restore snapshot back after a rejected restore.
+///
+/// The snapshot is a *set*: a restore that happened while the vault was locked
+/// could not checkpoint, so its most recent commits live in the snapshot's
+/// `-wal`. Copying only the main file back would silently roll those away.
 fn rollback_pre_restore(db_path: &Path, pre_restore_path: &Path) -> Result<(), String> {
     if !pre_restore_path.exists() {
         return Err("pre-restore snapshot missing".into());
     }
-    crate::database::purge_sidecars(db_path);
-    fs::copy(pre_restore_path, db_path).map_err(|e| format!("copy pre-restore snapshot: {}", e))?;
-    crate::database::purge_sidecars(db_path);
-    restrict_file_perms(db_path).map_err(|e| format!("restrict restored db permissions: {}", e))?;
-    Ok(())
+    crate::database::restore_snapshot_set(pre_restore_path, db_path)
 }
 
 #[tauri::command]
@@ -570,7 +704,10 @@ pub async fn delete_backup(
         return Err("Backup file not found".into());
     }
 
-    fs::remove_file(&canonical_backup).map_err(|e| format!("delete backup: {}", e))?;
+    remove_backup_file(&canonical_backup);
+    if canonical_backup.exists() {
+        return Err("delete backup: file is still present".into());
+    }
     Ok(())
 }
 
@@ -610,13 +747,7 @@ fn cleanup_old<F: Fn(&str) -> bool>(
     files.sort_by_key(|b| std::cmp::Reverse(b.1));
 
     for (old_backup, _) in files.iter().skip(keep_count) {
-        if let Err(e) = fs::remove_file(old_backup) {
-            eprintln!(
-                "[glyph::fs] failed to remove old backup {}: {}",
-                old_backup.display(),
-                e
-            );
-        }
+        remove_backup_file(old_backup);
     }
     Ok(())
 }
@@ -637,4 +768,11 @@ pub struct BackupInfo {
     pub modified: String,
     /// `regular` | `pre_restore` | `pre_sqlcipher` | `pre_rekey`
     pub kind: String,
+    /// Whether [`restore_vault_from_backup`] would accept this file.
+    ///
+    /// False for the plaintext pre-SQLCipher snapshot, which the header check
+    /// rejects on purpose: swapping a plaintext vault in as the live database
+    /// would silently downgrade the whole vault. The UI uses this to disable the
+    /// button instead of letting the user hit an error they cannot act on.
+    pub restorable: bool,
 }

@@ -101,6 +101,12 @@ pub fn ensure_data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::E
     // the startup path down with it.
     crate::backup::tighten_backups_dir(&app_dir.join("backups"));
 
+    // Same reasoning for the vault itself: a vault written by an older build
+    // sits at 0644, and waiting for the next login to fix it is waiting for no
+    // reason. `login` narrows it again after opening the pool, which also
+    // covers freshly created vaults.
+    tighten_vault_file_perms(&db_path);
+
     Ok(db_path)
 }
 
@@ -196,6 +202,11 @@ pub async fn open_encrypted_pool(
         .await?;
 
     sqlx::migrate!("./migrations").run(&pool).await?;
+
+    // A vault created by `register_user` only appears once the pool opens, so
+    // this is the first moment it can be narrowed.
+    tighten_vault_file_perms(db_path);
+
     Ok(pool)
 }
 
@@ -211,6 +222,80 @@ pub fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut raw = db_path.as_os_str().to_os_string();
     raw.push(suffix);
     PathBuf::from(raw)
+}
+
+/// Restrict the live vault file (and its WAL sidecars) to owner-only access.
+///
+/// The vault is SQLCipher-encrypted, so `0644` does not hand anyone the
+/// contents — but it does advertise where the vault lives and how big it is,
+/// and every other file this app owns (backups, staged restores) is already
+/// `0600`. Creating the pool leaves the file at whatever the process umask
+/// says, so the narrowing has to be explicit.
+///
+/// Best-effort by design: a permission fix-up that fails (read-only filesystem,
+/// exotic mount, Windows where this is a no-op) must never take login down.
+pub fn tighten_vault_file_perms(db_path: &Path) {
+    if !db_path.exists() {
+        return;
+    }
+    if let Err(e) = crate::backup::restrict_file_perms(db_path) {
+        eprintln!(
+            "[glyph::fs] could not restrict vault permissions ({}): {}",
+            db_path.display(),
+            e
+        );
+    }
+    // The WAL and shared-memory index belong to the same data and live in the
+    // same directory; a readable `-wal` would be a leak in its own right.
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = sidecar_path(db_path, suffix);
+        if sidecar.exists() {
+            let _ = crate::backup::restrict_file_perms(&sidecar);
+        }
+    }
+}
+
+/// Copy the write-ahead log that belongs to `from_db` so it sits next to `to_db`.
+///
+/// A WAL holds commits that are *not yet* in the main database file, so copying
+/// a database without its `-wal` silently drops them. That does not matter while
+/// the vault is unlocked — we can ask SQLite to checkpoint and fold the WAL into
+/// the main file first — but it matters exactly when we cannot: on the lock
+/// screen there is no connection and therefore no passphrase, and a snapshot
+/// taken there has to carry the WAL along with it.
+///
+/// `-shm` is deliberately not copied: it is a rebuildable shared-memory index,
+/// and SQLite regenerates it from the WAL on the next open.
+///
+/// Returns whether a WAL was copied.
+pub fn copy_wal_sidecar(from_db: &Path, to_db: &Path) -> Result<bool, String> {
+    let from = sidecar_path(from_db, "-wal");
+    if !from.exists() {
+        return Ok(false);
+    }
+    let to = sidecar_path(to_db, "-wal");
+    fs::copy(&from, &to)
+        .map_err(|e| format!("copy `{}` to `{}`: {}", from.display(), to.display(), e))?;
+    Ok(true)
+}
+
+/// Put a snapshot back over `db_path`, carrying its `-wal` if it has one.
+///
+/// Sidecars belonging to the *current* file are purged first: a stale WAL holds
+/// pages for the old incarnation of the file, and SQLCipher will replay it into
+/// the restored file, corrupting it (`file is not a database`). Then the main
+/// file is copied, and finally the snapshot's own WAL — if the snapshot was taken
+/// while locked, that WAL is where its most recent commits live.
+pub fn restore_snapshot_set(from: &Path, to: &Path) -> Result<(), String> {
+    purge_sidecars(to);
+    fs::copy(from, to).map_err(|e| format!("copy snapshot: {}", e))?;
+    crate::backup::restrict_file_perms(to)
+        .map_err(|e| format!("restrict restored db permissions: {}", e))?;
+    if copy_wal_sidecar(from, to)? {
+        crate::backup::restrict_file_perms(&sidecar_path(to, "-wal"))
+            .map_err(|e| format!("restrict restored wal permissions: {}", e))?;
+    }
+    Ok(())
 }
 
 /// Delete stale `-wal` / `-shm` sidecars next to `db_path`.
@@ -269,12 +354,17 @@ async fn checkpoint_all(pool: &SqlitePool) -> bool {
 /// already-encrypted-with-the-same-key snapshot without needing the pool to be
 /// closed. It refuses to overwrite an existing file, so `dest` is removed first.
 ///
-/// The plain-file fallback is only taken when it cannot lose anything: the WAL
-/// must first be folded into the main file. `SqlitePool::close()` does *not*
-/// checkpoint, so a raw copy of a live database can come out missing every
+/// The plain-file fallback must never lose a commit. `SqlitePool::close()` does
+/// *not* checkpoint, so a raw copy of a live database can come out missing every
 /// commit still sitting in `-wal` — a backup that looks valid and has lost the
-/// user's most recent writes. Rather than write that, we fail and say so; a
-/// backup that refuses to be created is recoverable, a silently empty one is not.
+/// user's most recent writes. Two cases, two answers:
+///
+/// * unlocked — ask SQLite to checkpoint, then copy the (now complete) file. If
+///   the checkpoint will not go through, fail loudly instead of writing a
+///   snapshot with a hole in it.
+/// * locked — we have no connection and no passphrase, so we cannot checkpoint;
+///   the WAL is copied alongside the snapshot instead, and
+///   [`restore_snapshot_set`] puts both halves back together.
 pub async fn snapshot_to_file(
     pool: Option<&SqlitePool>,
     db_path: &Path,
@@ -306,21 +396,29 @@ pub async fn snapshot_to_file(
     };
 
     if vacuum_result.is_err() {
-        let safe_to_copy = match pool {
-            Some(pool) => checkpoint_all(pool).await,
-            // No pool to checkpoint through: a plain copy is only safe when
-            // there is no WAL that could be holding unmerged commits.
-            None => !sidecar_path(db_path, "-wal").exists(),
-        };
-        if !safe_to_copy {
-            return Err(
-                "Could not create a consistent snapshot: VACUUM INTO failed and the WAL \
-                 could not be checkpointed, so a file copy would be missing recent writes. \
-                 No backup was written."
-                    .into(),
-            );
+        match pool {
+            Some(pool) => {
+                // No passphrase needed: fold the WAL in ourselves, then the main
+                // file is a complete copy.
+                if !checkpoint_all(pool).await {
+                    return Err(
+                        "Could not create a consistent snapshot: VACUUM INTO failed and the \
+                         WAL could not be checkpointed, so a file copy would be missing recent \
+                         writes. No backup was written."
+                            .into(),
+                    );
+                }
+                fs::copy(db_path, dest).map_err(|e| format!("copy database snapshot: {}", e))?;
+            }
+            None => {
+                // Locked vault: there is no connection to checkpoint through, so
+                // carry the WAL alongside the main file instead of refusing.
+                // Restoring the pair later recovers everything that was only in
+                // the WAL — see `restore_snapshot_set`.
+                fs::copy(db_path, dest).map_err(|e| format!("copy database snapshot: {}", e))?;
+                copy_wal_sidecar(db_path, dest)?;
+            }
         }
-        fs::copy(db_path, dest).map_err(|e| format!("copy database snapshot: {}", e))?;
     }
 
     crate::backup::restrict_file_perms(dest)
