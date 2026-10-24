@@ -1,11 +1,13 @@
 # 第二轮改动说明（2026-10-25）
 
 本轮处理上一轮 review 报出的两条中等优先级问题，外加为支撑它们而必须动的一处底层
-辅助函数。**低优先级项本轮一律未动**，处置判断见文末。
+辅助函数。低优先级项一开始一律未动（处置判断见文末）；后续提交 `06f1e42` 按你的指定
+收掉了其中的 ④ / ⑥ / ⑦ 三条，见文末同名小节。
 
 - 基线提交：`4130305`（已 push）
 - 本轮状态：**已改完、已跑全部门禁、已提交并推送**
 - 改动范围：9 个文件修改 + 7 个文件新增，合计 `+2493 / −108`
+- 后续提交 `06f1e42`：收掉低优先级 ④ / ⑥ / ⑦，4 个文件（3 改 1 新），`+214 / −25`，见文末同名小节
 
 | 文件                                                      | 改动                                                                                  |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -489,3 +491,141 @@ git checkout 98c99df -- src-tauri/src/database.rs
 
 **变异验证**：把 `ensure_data_dir` 与 `open_encrypted_pool` 里两处 `tighten_vault_dir_perms` 调用都删掉，
 `a_newly_created_vault_directory_is_owner_only` 立刻 FAILED，报 `left: 493 right: 448`（0o755 vs 0o700）。恢复调用后 7 passed。
+
+---
+
+## 低优先级项 ④ / ⑥ / ⑦（后续提交 `06f1e42`，你指定一起收掉）
+
+编号沿用上方「低优先级项处置判断」表（③–⑦）。注意与文末 `③` / `④` / `⑤` 三节的
+自编号**不是同一套** —— 那三节按「本轮追加事项」顺序编，这里的 ④⑥⑦ 指原表里的条目。
+
+三条各自「先用例、先确认红、再改实现」，⑦ 例外（纯注释，没有可红的用例）。
+
+### ④ `pre_restore` 快照名从秒改到毫秒
+
+**为什么**：同一秒内两次恢复会算出同一个快照名，第二次把第一次的快照写掉。而那份快照正是
+「上一次恢复选错了，用它撤回来」的安全网 —— 下一次恢复顺手把它毁了。原判断里我写「人手点两次
+恢复挤不进同一秒」，写用例时才发现这个说法站不住：恢复本身很快，慢的是解锁时的 Argon2；只要
+第二次恢复落在已解锁的会话里（或走锁定路径），两次进同一秒完全正常。
+
+**改了什么**
+
+| 位置                     | 改动                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `src-tauri/src/backup.rs` | `restore_vault_from_backup` 里 `%Y-%m-%d_%H-%M-%S` → `%Y-%m-%d_%H-%M-%S-%3f`，并写明理由 |
+
+固定宽度，字典序仍然等于时间序，`is_recognized_backup` / `backup_kind` / `cleanup_old` 都只看
+前缀，不需要跟着改。**只动了 `pre_restore` 一处**；`glyph_backup_*`（轮换本来就按 mtime 处理）、
+`glyph_pre_rekey_*`、`glyph_pre_sqlcipher_*` 保持秒级 —— 你已明确说另外三处不动。
+
+**前后行为差异**
+
+- 之前：`glyph_pre_restore_2026-10-25_04-07-05.db`，同秒两次恢复只剩一份。
+- 之后：`glyph_pre_restore_2026-10-25_04-07-05-123.db`，同秒两次恢复留两份。
+
+**风险**：无实质风险。文件名长 4 个字符；已存在的旧快照名不受影响（列表与恢复都不解析 stamp）。
+
+**回滚**
+
+```bash
+git checkout 06f1e42^ -- src-tauri/src/backup.rs
+```
+
+只回滚这一行时注意别把 ⑥ 的改动一起带走（同一文件）；若要只回 ④，改回格式串即可。
+
+**测试，以及「它真的会红吗」**
+
+`src-tauri/tests/restore_rollback.rs::two_restores_in_the_same_second_keep_both_snapshots`：
+先 `unlocked()` 一次，`wait_for_fresh_second()` 对齐到整秒开头，然后**同一对 `db`/`state` 连调两次**
+`restore_vault_from_backup`（第一次走有 pool 的路径，第二次走锁定路径），断言 `pre_restore` 快照
+有 2 份、且 stamp 长度为 23。
+
+- 红：`got ["glyph_pre_restore_2026-10-25_04-07-05.db"]`，`left: 1 right: 2`。
+- 绿：`cargo test --test restore_rollback` → 5 passed。
+
+**这一版用例改过两次才对**，记在这里免得后人重踩：
+
+1. 第一版把 `unlocked()` 放在循环里 —— 它要跑一次 Argon2（约 0.6 s），两次恢复被推到不同秒，
+   **bug 存在时测试照样绿**。
+2. 第二版解锁一次但没对齐秒边界，理论上有跨秒的运气成分；补 `wait_for_fresh_second()` 后确定。
+
+### ⑥ 备份列表排序口径与轮换统一
+
+**为什么**：`list_backups` 按文件名排序，`cleanup_old` 轮换按 mtime 排序。文件名里的时间戳只在
+「文件从未被复制/移动过」时才等于 mtime；一旦备份被拷进这个目录、或被恢复流程写出，名字说的是
+备份**被生成**的时刻，mtime 说的是它**落到这里**的时刻。两个顺序分叉后，用户看到的列表和它背后
+的轮换规则对不上 —— 被轮换掉的可能不是列表最下面那条。
+
+**改了什么**
+
+| 位置                                        | 改动                                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `src-tauri/src/backup.rs`                   | 排序改为 mtime 降序；mtime 相同时用文件名作稳定 tiebreak，不依赖 `read_dir` 的返回顺序        |
+| `src-tauri/src/backup.rs`                   | 把 `read_dir` 循环抽成 `pub fn collect_backup_infos(dir: &Path) -> Vec<BackupInfo>`          |
+| `src-tauri/src/backup.rs` `list_backup_files` | 变成 `get_backups_dir(...)? + collect_backup_infos(...)`，行为不变                          |
+| `src-tauri/tests/backup_listing.rs`（新）    | 2 个用例                                                                                     |
+
+**关于那次抽取**：`list_backup_files` 是私有函数且签名要 `tauri::AppHandle`，集成测试造不出来
+（`tauri::test::mock_builder` 要开 tauri 的 `test` feature，等于新增 feature）。把循环抄进测试里
+又会让「线上排序」和「被测排序」各自漂移。所以抽成 pub 函数供测试直调 —— 与前面为 CSV 抽的
+`import_csv_into`、为恢复抽的 `restore_vault_from_backup` 是同一套做法。**纯抽取、行为不变、
+无新依赖、无 IPC 形状变化**，你已确认这个抽取保持现状。
+
+**前后行为差异**
+
+- 之前：目录里 `glyph_backup_2026-12-31_…` 比 `glyph_backup_2026-01-01_…` 新，但后者排前面。
+- 之后：新的在前，与 `cleanup_old` 的轮换顺序一致；mtime 相同时按文件名倒序，结果稳定。
+
+**风险**：UI 里列表顺序会变（对用户是修正，但对「肌肉记忆点第几行」的人是变化）。无数据风险 ——
+只是排序，不删不改任何文件。
+
+**回滚**
+
+```bash
+git checkout 06f1e42^ -- src-tauri/src/backup.rs src-tauri/tests/backup_listing.rs
+```
+
+注意同上：`backup.rs` 里同时含 ④ 的改动。
+
+**测试，以及「它真的会红吗」**
+
+`src-tauri/tests/backup_listing.rs`：
+
+| 测试                                        | 断言                                                                 |
+| ------------------------------------------- | -------------------------------------------------------------------- |
+| `backups_are_listed_newest_first_by_mtime`  | 名字更大但 mtime 更老的文件排在后面（先写它、`sleep(1100ms)`、再写新的） |
+| `only_recognised_backup_files_are_listed`   | 只列正经备份；`glyph_pre_restore_*`、`-wal` sidecar、`unrelated.txt`、同名目录都跳过 |
+
+- 红：`left: ["glyph_backup_2026-12-31_23-59-59.db", "glyph_backup_2026-01-01_00-00-00.db"]`。
+- 绿：`cargo test --test backup_listing` → 2 passed。
+
+`sleep(1100ms)` 是为了兼容只有秒级 mtime 粒度的文件系统（APFS 是纳秒，但测试要在任何盘上都稳）。
+
+### ⑦ 迁移测试的注释与实现不符
+
+**为什么**：`tests/timestamp_format.rs` 的 `apply_migration` 注释说迁移文件「embedded into the test
+binary at compile time」，实际是运行时 `fs::read_to_string` 读 `env!("CARGO_MANIFEST_DIR")/migrations/<file>`。
+实现是对的（这样改迁移不用重新编译测试，也不会和文件漂移），错的是注释。
+
+**改了什么**：只改注释。`git diff` 里该文件过滤掉 `---`/`+++` 后只剩 `///` 行，没有代码、没有空白改动；
+`cargo fmt --all --check` 退出 0，没有被格式化带着跑。
+
+**前后行为差异**：无，纯文档。
+
+**风险**：无。
+
+**回滚**
+
+```bash
+git checkout 06f1e42^ -- src-tauri/tests/timestamp_format.rs
+```
+
+**测试**：没有可红的用例（无行为变更）。回归保障是 `cargo test --test timestamp_format` 仍 5 passed。
+
+### 本轮刻意没做的事
+
+- 没有把另外三处快照名（`glyph_backup_*` / `pre_rekey` / `pre_sqlcipher`）也对齐到毫秒 —— 你说不动。
+- 没有改 `timestamp_format.rs` 里 `apply_migration` 的任何行为，只改注释。
+- 没有新增依赖、没有新增 tauri feature、没有改 IPC 命令面（仍是 28 条）。
+- 没有碰用户真实金库；破坏性验证全在 `/tmp` 副本与合成 fixture 上。
+- 没有动旧迁移文件（append-only），没有新增迁移。
