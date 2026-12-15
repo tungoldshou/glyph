@@ -6,12 +6,28 @@ mod entries;
 mod entry_writes;
 mod import_export;
 mod master_password;
+mod projects;
 
 pub use auth::*;
 pub use entries::*;
 pub use entry_writes::*;
 pub use import_export::*;
 pub use master_password::*;
+pub use projects::*;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInput {
+    pub name: String,
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct VaultEntry {
@@ -20,6 +36,7 @@ pub struct VaultEntry {
     pub username: Option<String>,
     pub url: Option<String>,
     pub category: Option<String>,
+    pub project_id: Option<String>,
     pub tags: Vec<String>,
     pub host: Option<String>,
     pub port: Option<String>,
@@ -41,6 +58,7 @@ pub struct VaultEntryDetail {
     pub totp_secret_decrypted: Option<String>,
     pub url: Option<String>,
     pub category: Option<String>,
+    pub project_id: Option<String>,
     pub tags: Vec<String>,
     pub host: Option<String>,
     pub port: Option<String>,
@@ -78,6 +96,8 @@ pub struct EntryInput {
     pub db_name: Option<String>,
     #[serde(default)]
     pub ssh_private_key_clear: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -90,6 +110,8 @@ pub struct BatchUpdateInput {
     pub remove_tags: Vec<String>,
     #[serde(default)]
     pub category: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Trim, drop empties and remove exact (case-sensitive) duplicates while

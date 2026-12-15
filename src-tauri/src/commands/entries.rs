@@ -86,6 +86,7 @@ fn decrypt_list_row(row: &sqlx::sqlite::SqliteRow, key: &[u8; 32]) -> Result<Vau
             key,
             &encryption::entry_aad(&id, "category"),
         )?,
+        project_id: row.get("project_id"),
         tags: decode_tags(tags_plain),
         host: encryption::maybe_decrypt(host_raw, key, &encryption::entry_aad(&id, "host"))?,
         port: encryption::maybe_decrypt(port_raw, key, &encryption::entry_aad(&id, "port"))?,
@@ -116,7 +117,7 @@ pub async fn get_entries(
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, tags, host, port, db_engine, db_name, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?"
+        "SELECT id, title, username, url, category, project_id, tags, host, port, db_engine, db_name, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?"
     )
     .bind(MAX_ENTRIES_FETCH)
     .fetch_all(&pool)
@@ -146,7 +147,7 @@ pub async fn get_trash_entries(
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, tags, host, port, db_engine, db_name, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?"
+        "SELECT id, title, username, url, category, project_id, tags, host, port, db_engine, db_name, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?"
     )
     .bind(MAX_ENTRIES_FETCH)
     .fetch_all(&pool)
@@ -226,6 +227,14 @@ pub async fn create_entry(
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::redact_db)?;
+    let mut conn = pool.acquire().await.map_err(crate::errors::redact_db)?;
+    let project_id = crate::commands::resolve_project_id(
+        &mut conn,
+        &vault_id,
+        payload.project_id.as_deref(),
+    )
+    .await?;
+    drop(conn);
 
     crate::commands::insert_entry_row(
         &pool,
@@ -246,6 +255,7 @@ pub async fn create_entry(
             db_engine: ops.db_engine,
             db_name: ops.db_name,
             encrypted_ssh_key: ops.encrypted_ssh_key,
+            project_id: Some(project_id),
         },
     )
     .await?;
@@ -308,11 +318,23 @@ pub async fn update_entry(
     )?;
 
     let now = chrono::Utc::now().to_rfc3339();
+    let vault_id: String = sqlx::query_scalar("SELECT id FROM vaults LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .map_err(crate::errors::redact_db)?;
+    let mut conn = pool.acquire().await.map_err(crate::errors::redact_db)?;
+    let project_id = crate::commands::resolve_project_id(
+        &mut conn,
+        &vault_id,
+        payload.project_id.as_deref(),
+    )
+    .await?;
+    drop(conn);
 
     sqlx::query(
         r#"
         UPDATE entries
-        SET title = ?, username = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, url = ?, category = ?, is_favorite = ?, tags = ?, host = ?, port = ?, db_engine = ?, db_name = ?, encrypted_ssh_key = ?, updated_at = ?
+        SET title = ?, username = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, url = ?, category = ?, is_favorite = ?, tags = ?, host = ?, port = ?, db_engine = ?, db_name = ?, encrypted_ssh_key = ?, project_id = ?, updated_at = ?
         WHERE id = ?
         "#
     )
@@ -330,6 +352,7 @@ pub async fn update_entry(
     .bind(ops.db_engine)
     .bind(ops.db_name)
     .bind(ops.encrypted_ssh_key)
+    .bind(project_id)
     .bind(now)
     .bind(id)
     .execute(&pool)
@@ -349,7 +372,7 @@ pub async fn get_entry(
     let pool = db.get()?;
 
     let row = sqlx::query(
-        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, tags, host, port, db_engine, db_name, encrypted_ssh_key, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE id = ?"
+        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, project_id, tags, host, port, db_engine, db_name, encrypted_ssh_key, is_favorite, deleted_at, created_at, updated_at FROM entries WHERE id = ?"
     )
     .bind(&id)
     .fetch_optional(&pool)
@@ -434,6 +457,7 @@ pub async fn get_entry(
             key.as_bytes(),
             &encryption::entry_aad(&id, "category"),
         )?,
+        project_id: row.get("project_id"),
         tags: decode_tags(tags_plain),
         host: encryption::maybe_decrypt(
             host_raw,
@@ -475,9 +499,16 @@ pub async fn batch_update_entries_in_pool(
         Some(cat) if !cat.trim().is_empty() => Some(cat.trim()),
         _ => None,
     };
+    let project_plain: Option<&str> = match payload.project_id.as_deref() {
+        Some(project) if !project.trim().is_empty() => Some(project.trim()),
+        _ => None,
+    };
 
     if payload.ids.is_empty()
-        || (add_tags.is_empty() && remove_tags.is_empty() && category_plain.is_none())
+        || (add_tags.is_empty()
+            && remove_tags.is_empty()
+            && category_plain.is_none()
+            && project_plain.is_none())
     {
         return Ok(0);
     }
@@ -485,17 +516,33 @@ pub async fn batch_update_entries_in_pool(
     let mut seen_ids = std::collections::HashSet::with_capacity(payload.ids.len());
     let now = chrono::Utc::now().to_rfc3339();
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
+
+    if let Some(project_id) = project_plain {
+        let exists = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM projects WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::errors::redact_db)?;
+        if exists.is_none() {
+            return Err("Project not found".into());
+        }
+    }
+
     let mut updated = 0u32;
 
     for id in &payload.ids {
         if !seen_ids.insert(id.as_str()) {
             continue;
         }
-        let row = sqlx::query("SELECT tags FROM entries WHERE id = ? AND deleted_at IS NULL")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(crate::errors::redact_db)?;
+        let row = sqlx::query(
+            "SELECT tags, category, project_id FROM entries WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::errors::redact_db)?;
         let Some(row) = row else {
             continue;
         };
@@ -515,29 +562,30 @@ pub async fn batch_update_entries_in_pool(
             &encryption::entry_aad(id, "tags"),
         )?;
 
-        if let Some(cat) = category_plain {
-            let enc_category = encryption::maybe_encrypt(
+        let enc_category: Option<String> = match category_plain {
+            Some(cat) => encryption::maybe_encrypt(
                 &Some(cat.to_string()),
                 key,
                 &encryption::entry_aad(id, "category"),
-            )?;
-            sqlx::query("UPDATE entries SET tags = ?, category = ?, updated_at = ? WHERE id = ?")
-                .bind(&enc_tags)
-                .bind(&enc_category)
-                .bind(&now)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::errors::redact_db)?;
-        } else {
-            sqlx::query("UPDATE entries SET tags = ?, updated_at = ? WHERE id = ?")
-                .bind(&enc_tags)
-                .bind(&now)
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(crate::errors::redact_db)?;
-        }
+            )?,
+            None => row.get("category"),
+        };
+        let project_id: Option<String> = match project_plain {
+            Some(project) => Some(project.to_string()),
+            None => row.get("project_id"),
+        };
+
+        sqlx::query(
+            "UPDATE entries SET tags = ?, category = ?, project_id = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&enc_tags)
+        .bind(&enc_category)
+        .bind(&project_id)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::errors::redact_db)?;
         updated += 1;
     }
 

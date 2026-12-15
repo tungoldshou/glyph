@@ -24,6 +24,9 @@ import {
     Share2,
     X,
     Loader2,
+    Folder,
+    FolderPlus,
+    Pencil,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
@@ -42,10 +45,11 @@ import Settings from '../components/Settings';
 import HandoverExport from '../components/HandoverExport';
 import { UpdateTriggerButton } from '@/components/UpdateBanner';
 import { CATEGORIES } from '@/components/CategorySelector';
+import { entryProjectId, type Project } from '@/lib/projects';
 
 type ViewState = 'list' | 'favorites' | 'trash' | 'create' | 'detail' | 'settings' | 'handover';
 
-type BatchPanel = 'none' | 'add_tag' | 'remove_tag' | 'category';
+type BatchPanel = 'none' | 'add_tag' | 'remove_tag' | 'category' | 'project';
 
 export default function Dashboard() {
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
@@ -58,8 +62,14 @@ export default function Dashboard() {
     const [view, setView] = useState<ViewState>('list');
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
+    const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
     const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
     const [selectedTag, setSelectedTag] = useState<string | null>(null);
+    const [projects, setProjects] = useState<Project[]>([]);
+    const [projectForm, setProjectForm] = useState<{ id: string | null; name: string } | null>(
+        null
+    );
+    const [projectBusy, setProjectBusy] = useState(false);
     const [allEntries, setAllEntries] = useState<VaultEntry[]>([]);
     const [allTrash, setAllTrash] = useState<VaultEntry[]>([]);
     const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -72,19 +82,55 @@ export default function Dashboard() {
     const [batchPanel, setBatchPanel] = useState<BatchPanel>('none');
     const [batchTagInput, setBatchTagInput] = useState('');
     const [batchCategory, setBatchCategory] = useState('login');
+    const [batchProject, setBatchProject] = useState('');
     const [batchBusy, setBatchBusy] = useState(false);
+    const [dragState, setDragState] = useState<{
+        ids: string[];
+        label: string;
+        x: number;
+        y: number;
+        overProjectId: string | null;
+    } | null>(null);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
     const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const scrollParentRef = useRef<HTMLDivElement>(null);
+    const dragSessionRef = useRef<{
+        ids: string[];
+        label: string;
+        startX: number;
+        startY: number;
+        active: boolean;
+    } | null>(null);
+    const dragStateRef = useRef<{
+        ids: string[];
+        label: string;
+        x: number;
+        y: number;
+        overProjectId: string | null;
+    } | null>(null);
+    const suppressClickRef = useRef(false);
 
     const t = translations[language];
 
     const isListView = view === 'list' || view === 'favorites' || view === 'trash';
 
+    const fetchProjects = useCallback(async () => {
+        try {
+            const data = await invoke<Project[]>('get_projects');
+            setProjects(data);
+            setSelectedProjectId((prev) =>
+                prev && !data.some((project) => project.id === prev) ? null : prev
+            );
+        } catch (e) {
+            console.error(e);
+        }
+    }, []);
+
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
+            await fetchProjects();
             if (view === 'trash') {
                 const data = await invoke<VaultEntry[]>('get_trash_entries');
                 setAllTrash(data);
@@ -100,7 +146,7 @@ export default function Dashboard() {
         } finally {
             setLoading(false);
         }
-    }, [view]);
+    }, [view, fetchProjects]);
 
     const copyToClipboard = useCallback(
         async (text: string, label: string) => {
@@ -170,13 +216,20 @@ export default function Dashboard() {
 
     const baseList = useMemo(() => {
         if (view === 'trash') return allTrash;
-        if (view === 'favorites') return allEntries.filter((e) => e.is_favorite);
+        if (view === 'favorites') {
+            return allEntries.filter(
+                (e) =>
+                    e.is_favorite &&
+                    (!selectedProjectId || entryProjectId(e) === selectedProjectId)
+            );
+        }
         return allEntries.filter((e) => {
+            if (selectedProjectId && entryProjectId(e) !== selectedProjectId) return false;
             if (selectedCategory && (e.category || 'login') !== selectedCategory) return false;
             if (selectedTag && !(e.tags ?? []).includes(selectedTag)) return false;
             return true;
         });
-    }, [view, allEntries, allTrash, selectedCategory, selectedTag]);
+    }, [view, allEntries, allTrash, selectedProjectId, selectedCategory, selectedTag]);
 
     // Build Fuse index only when the underlying list changes, not on every keystroke.
     const fuse = useMemo(
@@ -257,7 +310,7 @@ export default function Dashboard() {
 
     useEffect(() => {
         setHighlightedIndex(0);
-    }, [view, selectedCategory, selectedTag, searchQuery]);
+    }, [view, selectedProjectId, selectedCategory, selectedTag, searchQuery]);
 
     useEffect(() => {
         if (highlightedIndex >= currentList.length) {
@@ -424,15 +477,32 @@ export default function Dashboard() {
         t,
     ]);
 
+    const scopedEntries = useMemo(
+        () =>
+            selectedProjectId
+                ? allEntries.filter((e) => entryProjectId(e) === selectedProjectId)
+                : allEntries,
+        [allEntries, selectedProjectId]
+    );
+
     const counts = useMemo(() => {
         const byCategory: Record<string, number> = {};
         let favs = 0;
-        for (const e of allEntries) {
+        for (const e of scopedEntries) {
             const c = e.category || 'login';
             byCategory[c] = (byCategory[c] || 0) + 1;
             if (e.is_favorite) favs++;
         }
         return { total: allEntries.length, favs, byCategory };
+    }, [allEntries, scopedEntries]);
+
+    const projectCounts = useMemo(() => {
+        const map: Record<string, number> = {};
+        for (const e of allEntries) {
+            const pid = entryProjectId(e);
+            map[pid] = (map[pid] || 0) + 1;
+        }
+        return map;
     }, [allEntries]);
 
     const tagCounts = useMemo(() => {
@@ -465,6 +535,53 @@ export default function Dashboard() {
     }, [allEntries, selectedIds]);
 
     const triggerRefresh = useCallback(() => setRefreshTick((t) => t + 1), []);
+
+    const saveProject = async () => {
+        if (!projectForm || projectBusy) return;
+        const name = projectForm.name.trim();
+        if (!name) return;
+        setProjectBusy(true);
+        try {
+            if (projectForm.id) {
+                await invoke('update_project', { id: projectForm.id, payload: { name } });
+                toast.success(t.dashboard.project_updated);
+            } else {
+                const created = await invoke<Project>('create_project', { payload: { name } });
+                toast.success(t.dashboard.project_created);
+                setSelectedProjectId(created.id);
+                setSelectedCategory(null);
+                setView('list');
+            }
+            setProjectForm(null);
+            triggerRefresh();
+        } catch (e) {
+            console.error(e);
+            toast.error(t.dashboard.project_failed);
+        } finally {
+            setProjectBusy(false);
+        }
+    };
+
+    const handleDeleteProject = async (project: Project) => {
+        if (projectBusy) return;
+        if (!confirm(t.sidebar.delete_project_confirm)) return;
+        setProjectBusy(true);
+        try {
+            await invoke('delete_project', { id: project.id });
+            toast.success(t.dashboard.project_deleted);
+            if (selectedProjectId === project.id) {
+                setSelectedProjectId(null);
+                setSelectedCategory(null);
+            }
+            setProjectForm(null);
+            triggerRefresh();
+        } catch (e) {
+            console.error(e);
+            toast.error(t.dashboard.project_failed);
+        } finally {
+            setProjectBusy(false);
+        }
+    };
 
     const handleLogout = async () => {
         try {
@@ -509,6 +626,11 @@ export default function Dashboard() {
         } else if (panel === 'category') {
             const first = allEntries.find((entry) => selectedIds.has(entry.id));
             setBatchCategory(first?.category || 'login');
+        } else if (panel === 'project') {
+            const first = allEntries.find((entry) => selectedIds.has(entry.id));
+            setBatchProject(
+                first ? entryProjectId(first) : selectedProjectId || projects[0]?.id || 'default'
+            );
         }
     };
 
@@ -519,7 +641,9 @@ export default function Dashboard() {
               ? batchTagInput
               : batchPanel === 'category'
                 ? batchCategory
-                : '';
+                : batchPanel === 'project'
+                  ? batchProject
+                  : '';
 
     const handleBatchApply = async () => {
         if (selectedIds.size === 0 || batchBusy || batchPanel === 'none' || !batchValue) return;
@@ -527,17 +651,20 @@ export default function Dashboard() {
         let addTags: string[] = [];
         let removeTags: string[] = [];
         let category: string | null = null;
+        let projectId: string | null = null;
         if (batchPanel === 'add_tag') {
             addTags = [batchTagInput.trim()];
         } else if (batchPanel === 'remove_tag') {
             removeTags = [batchTagInput];
-        } else {
+        } else if (batchPanel === 'category') {
             category = batchCategory;
+        } else {
+            projectId = batchProject;
         }
         setBatchBusy(true);
         try {
             const updated = await invoke<number>('batch_update_entries', {
-                payload: { ids, addTags, removeTags, category },
+                payload: { ids, addTags, removeTags, category, projectId },
             });
             toast.success(t.dashboard.batch_updated.replace('{count}', String(updated)));
             setBatchPanel('none');
@@ -549,6 +676,141 @@ export default function Dashboard() {
         } finally {
             setBatchBusy(false);
         }
+    };
+
+    const moveEntriesToProject = useCallback(
+        async (ids: string[], projectId: string) => {
+            const targets = ids.filter((id) => {
+                const entry = allEntries.find((item) => item.id === id);
+                return entry && entryProjectId(entry) !== projectId;
+            });
+            if (targets.length === 0) return;
+            try {
+                const updated = await invoke<number>('batch_update_entries', {
+                    payload: {
+                        ids: targets,
+                        addTags: [],
+                        removeTags: [],
+                        category: null,
+                        projectId,
+                    },
+                });
+                if (updated > 0) {
+                    const project = projects.find((item) => item.id === projectId);
+                    const name = project?.name.trim() || t.sidebar.default_project;
+                    toast.success(
+                        t.dashboard.moved_to_project.replace('{project}', name)
+                    );
+                    setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        for (const id of targets) next.delete(id);
+                        return next;
+                    });
+                    triggerRefresh();
+                }
+            } catch (e) {
+                console.error(e);
+                toast.error(t.dashboard.project_failed);
+            }
+        },
+        [allEntries, projects, t, triggerRefresh]
+    );
+
+    useEffect(() => {
+        const setDrag = (
+            next: {
+                ids: string[];
+                label: string;
+                x: number;
+                y: number;
+                overProjectId: string | null;
+            } | null
+        ) => {
+            dragStateRef.current = next;
+            setDragState(next);
+        };
+        const resetBody = () => {
+            document.body.style.userSelect = '';
+            document.body.style.cursor = '';
+        };
+        const onPointerMove = (e: PointerEvent) => {
+            const session = dragSessionRef.current;
+            if (!session) return;
+            if (!session.active) {
+                if (Math.hypot(e.clientX - session.startX, e.clientY - session.startY) < 6) {
+                    return;
+                }
+                session.active = true;
+                suppressClickRef.current = true;
+                document.body.style.userSelect = 'none';
+                document.body.style.cursor = 'grabbing';
+            }
+            const el = document.elementFromPoint(e.clientX, e.clientY);
+            const dropEl = el?.closest('[data-project-drop-id]') as HTMLElement | null;
+            setDrag({
+                ids: session.ids,
+                label: session.label,
+                x: e.clientX,
+                y: e.clientY,
+                overProjectId: dropEl?.dataset.projectDropId || null,
+            });
+        };
+        const onPointerUp = (e: PointerEvent) => {
+            const session = dragSessionRef.current;
+            dragSessionRef.current = null;
+            const current = dragStateRef.current;
+            setDrag(null);
+            if (!session || !session.active) {
+                resetBody();
+                return;
+            }
+            resetBody();
+            window.setTimeout(() => {
+                suppressClickRef.current = false;
+            }, 0);
+            const el = document.elementFromPoint(e.clientX, e.clientY);
+            const dropEl = el?.closest('[data-project-drop-id]') as HTMLElement | null;
+            const projectId = dropEl?.dataset.projectDropId || current?.overProjectId;
+            if (projectId) void moveEntriesToProject(session.ids, projectId);
+        };
+        const onPointerCancel = () => {
+            dragSessionRef.current = null;
+            setDrag(null);
+            resetBody();
+            window.setTimeout(() => {
+                suppressClickRef.current = false;
+            }, 0);
+        };
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+        window.addEventListener('blur', onPointerCancel);
+        return () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+            window.removeEventListener('blur', onPointerCancel);
+            resetBody();
+        };
+    }, [moveEntriesToProject]);
+
+    const handleEntryPointerDown = (e: React.PointerEvent<HTMLDivElement>, entry: VaultEntry) => {
+        if (view === 'trash' || e.button !== 0) return;
+        const target = e.target as HTMLElement;
+        if (target.closest('button, input, a, textarea, select')) return;
+        const ids =
+            selectMode && selectedIds.has(entry.id) ? Array.from(selectedIds) : [entry.id];
+        const label =
+            ids.length === 1
+                ? entry.title
+                : t.dashboard.selected_count.replace('{count}', String(ids.length));
+        dragSessionRef.current = {
+            ids,
+            label,
+            startX: e.clientX,
+            startY: e.clientY,
+            active: false,
+        };
     };
 
     const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
@@ -596,6 +858,31 @@ export default function Dashboard() {
         </button>
     );
 
+    const projectLabel = (project: Project) =>
+        project.name.trim() || t.sidebar.default_project;
+    const currentProject = selectedProjectId
+        ? projects.find((project) => project.id === selectedProjectId)
+        : undefined;
+    const headerTitle = (() => {
+        if (view === 'favorites') return t.dashboard.header_favorites;
+        if (view === 'trash') return t.dashboard.header_trash;
+        if (view === 'create') return t.dashboard.header_new;
+        if (view === 'detail') return t.dashboard.header_detail;
+        if (view === 'settings') return t.dashboard.header_settings;
+        if (view === 'handover') return t.sidebar.handover_export;
+        const parts: string[] = [];
+        if (currentProject) parts.push(projectLabel(currentProject));
+        if (selectedCategory) {
+            const cat = CATEGORIES.find((c) => c.id === selectedCategory);
+            if (cat) parts.push(t.create[cat.labelKey]);
+        }
+        return parts.length > 0 ? parts.join(' / ') : t.dashboard.header_all;
+    })();
+
+    const dragTargetProject = dragState?.overProjectId
+        ? projects.find((project) => project.id === dragState.overProjectId)
+        : undefined;
+
     const showBatchToolbar = selectMode && (view === 'list' || view === 'favorites');
 
     return (
@@ -609,9 +896,15 @@ export default function Dashboard() {
                             icon={Inbox}
                             label={t.sidebar.all_items}
                             count={counts.total}
-                            active={view === 'list' && !selectedCategory && !selectedTag}
+                            active={
+                                view === 'list' &&
+                                !selectedProjectId &&
+                                !selectedCategory &&
+                                !selectedTag
+                            }
                             onClick={() => {
                                 setView('list');
+                                setSelectedProjectId(null);
                                 setSelectedCategory(null);
                                 setSelectedTag(null);
                                 setSelectedId(null);
@@ -644,30 +937,163 @@ export default function Dashboard() {
                     </div>
 
                     <div className="mt-5">
-                        <div className="px-2 mb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
-                            {t.sidebar.categories}
+                        <div className="flex items-center justify-between px-2 mb-1">
+                            <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                                {t.sidebar.projects}
+                            </div>
+                            <button
+                                type="button"
+                                className="h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground/70 hover:text-foreground hover:bg-accent"
+                                title={t.sidebar.new_project}
+                                onClick={() => setProjectForm({ id: null, name: '' })}
+                            >
+                                <FolderPlus className="h-3 w-3" />
+                            </button>
                         </div>
+                        {projectForm && (
+                            <div className="px-2 mb-1.5 space-y-1.5">
+                                <Input
+                                    autoFocus
+                                    value={projectForm.name}
+                                    onChange={(e) =>
+                                        setProjectForm({ ...projectForm, name: e.target.value })
+                                    }
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void saveProject();
+                                        if (e.key === 'Escape') setProjectForm(null);
+                                    }}
+                                    placeholder={t.sidebar.project_name_placeholder}
+                                    className="h-7 text-[12px]"
+                                />
+                                <div className="flex gap-1">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        className="h-6 px-2 text-[11px]"
+                                        disabled={projectBusy || !projectForm.name.trim()}
+                                        onClick={() => void saveProject()}
+                                    >
+                                        {t.common.save}
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-[11px]"
+                                        onClick={() => setProjectForm(null)}
+                                    >
+                                        {t.common.cancel}
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
                         <div className="space-y-px">
-                            {CATEGORIES.map((cat) => {
-                                const Icon = cat.icon;
-                                const label = t.create[cat.labelKey];
-                                const active = selectedCategory === cat.id && view === 'list';
+                            <NavItem
+                                icon={Folder}
+                                label={t.sidebar.all_projects}
+                                count={counts.total}
+                                active={
+                                    view === 'list' &&
+                                    !selectedProjectId &&
+                                    !selectedCategory &&
+                                    !selectedTag
+                                }
+                                onClick={() => {
+                                    setView('list');
+                                    setSelectedProjectId(null);
+                                    setSelectedCategory(null);
+                                    setSelectedTag(null);
+                                    setSelectedId(null);
+                                }}
+                            />
+                            {projects.map((project) => {
+                                const active = selectedProjectId === project.id && view === 'list';
                                 return (
-                                    <NavItem
-                                        key={cat.id}
-                                        icon={Icon}
-                                        label={label}
-                                        count={counts.byCategory[cat.id]}
-                                        active={active}
-                                        onClick={() => {
-                                            setSelectedCategory(cat.id);
-                                            setView('list');
-                                            setSelectedId(null);
-                                        }}
-                                    />
+                                    <div
+                                        key={project.id}
+                                        data-project-drop-id={project.id}
+                                        className={cn(
+                                            'group/project relative rounded-md transition-shadow',
+                                            dragState?.overProjectId === project.id &&
+                                                'ring-2 ring-brand ring-offset-1 ring-offset-sidebar bg-brand-soft/50'
+                                        )}
+                                    >
+                                        <NavItem
+                                            icon={Folder}
+                                            label={projectLabel(project)}
+                                            count={projectCounts[project.id] || 0}
+                                            active={active}
+                                            onClick={() => {
+                                                setSelectedProjectId(project.id);
+                                                setSelectedCategory(null);
+                                                setView('list');
+                                                setSelectedId(null);
+                                            }}
+                                        />
+                                        <div className="absolute right-1 top-1/2 -translate-y-1/2 hidden group-hover/project:flex items-center gap-0.5 bg-sidebar pl-1">
+                                            <button
+                                                type="button"
+                                                className="h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent"
+                                                title={t.sidebar.rename_project}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setProjectForm({
+                                                        id: project.id,
+                                                        name: project.name,
+                                                    });
+                                                }}
+                                            >
+                                                <Pencil className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="h-5 w-5 inline-flex items-center justify-center rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                                title={t.sidebar.delete_project}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    void handleDeleteProject(project);
+                                                }}
+                                            >
+                                                <Trash2 className="h-3 w-3" />
+                                            </button>
+                                        </div>
+                                    </div>
                                 );
                             })}
                         </div>
+                    </div>
+
+                    <div className="mt-5">
+                        <div className="px-2 mb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                            {t.sidebar.categories}
+                        </div>
+                        {selectedProjectId ? (
+                            <div className="space-y-px">
+                                {CATEGORIES.map((cat) => {
+                                    const Icon = cat.icon;
+                                    const label = t.create[cat.labelKey];
+                                    const active = selectedCategory === cat.id && view === 'list';
+                                    return (
+                                        <NavItem
+                                            key={cat.id}
+                                            icon={Icon}
+                                            label={label}
+                                            count={counts.byCategory[cat.id]}
+                                            active={active}
+                                            onClick={() => {
+                                                setSelectedCategory(cat.id);
+                                                setView('list');
+                                                setSelectedId(null);
+                                            }}
+                                        />
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <div className="px-2 py-1 text-[11.5px] text-muted-foreground/60">
+                                {t.sidebar.no_project_selected}
+                            </div>
+                        )}
                     </div>
 
                     <div className="mt-5">
@@ -737,19 +1163,7 @@ export default function Dashboard() {
 
                     <div className="flex items-baseline gap-2 relative z-10 pointer-events-none">
                         <h1 className="text-[15px] font-semibold tracking-tight text-foreground pointer-events-auto">
-                            {view === 'list' && !selectedCategory && t.dashboard.header_all}
-                            {view === 'list' &&
-                                selectedCategory &&
-                                (() => {
-                                    const cat = CATEGORIES.find((c) => c.id === selectedCategory);
-                                    return cat ? t.create[cat.labelKey] : '';
-                                })()}
-                            {view === 'favorites' && t.dashboard.header_favorites}
-                            {view === 'trash' && t.dashboard.header_trash}
-                            {view === 'create' && t.dashboard.header_new}
-                            {view === 'detail' && t.dashboard.header_detail}
-                            {view === 'settings' && t.dashboard.header_settings}
-                            {view === 'handover' && t.sidebar.handover_export}
+                            {headerTitle}
                         </h1>
                     </div>
 
@@ -885,15 +1299,22 @@ export default function Dashboard() {
                                         return (
                                             <div
                                                 className={cn(
-                                                    'group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50',
+                                                    'group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50 select-none',
                                                     selectMode && isSelected
                                                         ? 'bg-brand-soft/50'
                                                         : isHighlighted
                                                           ? 'bg-accent'
-                                                          : 'hover:bg-muted/60'
+                                                          : 'hover:bg-muted/60',
+                                                    dragState &&
+                                                        dragState.ids.includes(entry.id) &&
+                                                        'opacity-50'
                                                 )}
                                                 onMouseEnter={() => setHighlightedIndex(flatIdx)}
+                                                onPointerDown={(e) =>
+                                                    handleEntryPointerDown(e, entry)
+                                                }
                                                 onClick={() => {
+                                                    if (suppressClickRef.current) return;
                                                     if (selectMode) {
                                                         toggleSelectId(entry.id);
                                                     } else {
@@ -1119,6 +1540,8 @@ export default function Dashboard() {
                                         setView('list');
                                     }}
                                     existingTags={allTags}
+                                    projects={projects}
+                                    defaultProjectId={selectedProjectId}
                                 />
                             </motion.div>
                         )}
@@ -1145,6 +1568,7 @@ export default function Dashboard() {
                                         setView('list');
                                     }}
                                     existingTags={allTags}
+                                    projects={projects}
                                 />
                             </motion.div>
                         )}
@@ -1173,6 +1597,7 @@ export default function Dashboard() {
                             >
                                 <HandoverExport
                                     entries={allEntries}
+                                    projects={projects}
                                     initialSelectedIds={handoverInitialIds}
                                     onClose={() => {
                                         setHandoverInitialIds([]);
@@ -1217,6 +1642,7 @@ export default function Dashboard() {
                                         ['add_tag', t.dashboard.batch_add_tag],
                                         ['remove_tag', t.dashboard.batch_remove_tag],
                                         ['category', t.dashboard.batch_category],
+                                        ['project', t.dashboard.batch_project],
                                     ] as const
                                 ).map(([panel, label]) => (
                                     <Button
@@ -1298,6 +1724,20 @@ export default function Dashboard() {
                                         ))}
                                     </select>
                                 )}
+                                {batchPanel === 'project' && (
+                                    <select
+                                        className="bg-transparent border border-border rounded-md px-2 h-7 text-[12px] outline-none focus:ring-1.5 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+                                        value={batchProject}
+                                        onChange={(e) => setBatchProject(e.target.value)}
+                                        aria-label={t.dashboard.batch_project}
+                                    >
+                                        {projects.map((project) => (
+                                            <option key={project.id} value={project.id}>
+                                                {projectLabel(project)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
                                 <Button
                                     type="button"
                                     size="sm"
@@ -1324,6 +1764,22 @@ export default function Dashboard() {
                     </div>
                 )}
             </div>
+
+            {dragState && (
+                <div
+                    className="fixed z-50 pointer-events-none"
+                    style={{ left: dragState.x + 14, top: dragState.y + 12 }}
+                >
+                    <div className="flex items-center gap-2 rounded-md border border-brand/30 bg-card px-2.5 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
+                        <span className="max-w-[220px] truncate">{dragState.label}</span>
+                        {dragTargetProject && (
+                            <span className="text-brand">
+                                → {projectLabel(dragTargetProject)}
+                            </span>
+                        )}
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

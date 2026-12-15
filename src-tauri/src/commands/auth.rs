@@ -55,6 +55,19 @@ pub async fn register_user(
     .await
     .map_err(crate::errors::redact_db)?;
 
+    // Fresh databases run migrations while `vaults` is still empty, so the
+    // default-project backfill in the migration inserts nothing. Seed it here.
+    sqlx::query(
+        "INSERT INTO projects (id, vault_id, name, created_at, updated_at) VALUES (?, ?, NULL, ?, ?)",
+    )
+    .bind(crate::commands::DEFAULT_PROJECT_ID)
+    .bind(&vault_id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&pool)
+    .await
+    .map_err(crate::errors::redact_db)?;
+
     let _ = crate::database::close_pool(&pool).await;
     Ok(())
 }

@@ -12,12 +12,15 @@ import CategorySelector from './CategorySelector';
 import { TagInput } from './TagInput';
 import { cn } from '@/lib/utils';
 import { DB_ENGINES, defaultPortForCategory } from '@/lib/ops';
+import type { Project } from '@/lib/projects';
 import { createPortal } from 'react-dom';
 
 interface CreateEntryProps {
     onBack: () => void;
     onSuccess: () => void;
     existingTags?: string[];
+    projects?: Project[];
+    defaultProjectId?: string | null;
 }
 
 const DB_DEFAULT_PORTS: string[] = DB_ENGINES.map((engine) => engine.defaultPort).filter(
@@ -67,7 +70,14 @@ function Field({
     );
 }
 
-export default function CreateEntry({ onBack, onSuccess, existingTags }: CreateEntryProps) {
+export default function CreateEntry({
+    onBack,
+    onSuccess,
+    existingTags,
+    projects = [],
+    defaultProjectId,
+}: CreateEntryProps) {
+    const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
     const [title, setTitle] = useState('');
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
@@ -149,6 +159,7 @@ export default function CreateEntry({ onBack, onSuccess, existingTags }: CreateE
                     totpSecretClear: totpSecret || null,
                     url: url || null,
                     category,
+                    projectId: projectId || null,
                     tags,
                     host: host.trim() || null,
                     port: port.trim() || null,
@@ -206,6 +217,21 @@ export default function CreateEntry({ onBack, onSuccess, existingTags }: CreateE
 
             <div className="flex-1 overflow-auto">
                 <Panel title={t.create.section_organization}>
+                    {projects.length > 0 && (
+                        <Field label={t.create.label_project}>
+                            <select
+                                value={projectId}
+                                onChange={(e) => setProjectId(e.target.value)}
+                                className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                            >
+                                {projects.map((project) => (
+                                    <option key={project.id} value={project.id}>
+                                        {project.name.trim() || t.sidebar.default_project}
+                                    </option>
+                                ))}
+                            </select>
+                        </Field>
+                    )}
                     <Field label={t.create.label_category}>
                         <CategorySelector value={category} onChange={handleCategoryChange} />
                     </Field>

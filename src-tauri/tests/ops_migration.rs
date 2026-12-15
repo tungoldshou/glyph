@@ -453,6 +453,7 @@ async fn ops_fields_round_trip_aad_is_bound_and_batch_update_respects_trash() {
         add_tags: vec!["ops".to_string()],
         remove_tags: vec!["web".to_string()],
         category: Some("database".to_string()),
+        project_id: None,
     };
     let updated = batch_update_entries_in_pool(&vault.pool, &vault.key, &payload)
         .await

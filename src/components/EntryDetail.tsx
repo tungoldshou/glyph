@@ -28,6 +28,7 @@ import PasswordGenerator from './PasswordGenerator';
 import { checkPasswordStrength } from '@/lib/password';
 import { copyToClipboardSafely } from '@/lib/clipboard';
 import CategorySelector, { CATEGORIES } from './CategorySelector';
+import type { Project } from '@/lib/projects';
 import { TagInput } from './TagInput';
 import { cn } from '@/lib/utils';
 import { createPortal } from 'react-dom';
@@ -45,6 +46,7 @@ interface EntryDetailProps {
     onBack: () => void;
     onDelete: () => void;
     existingTags?: string[];
+    projects?: Project[];
 }
 
 interface DetailData {
@@ -56,6 +58,7 @@ interface DetailData {
     totp_secret_decrypted?: string;
     url?: string;
     category?: string;
+    project_id?: string | null;
     is_favorite: boolean;
     deleted_at: string | null;
     created_at?: string | null;
@@ -76,6 +79,7 @@ interface EditForm {
     notes: string;
     totpSecret: string;
     category: string;
+    projectId: string;
     isFavorite: boolean;
     tags: string[];
     host: string;
@@ -93,6 +97,7 @@ const EMPTY_EDIT_FORM: EditForm = {
     notes: '',
     totpSecret: '',
     category: 'login',
+    projectId: '',
     isFavorite: false,
     tags: [],
     host: '',
@@ -163,7 +168,13 @@ function Field({
     );
 }
 
-export default function EntryDetail({ id, onBack, onDelete, existingTags }: EntryDetailProps) {
+export default function EntryDetail({
+    id,
+    onBack,
+    onDelete,
+    existingTags,
+    projects = [],
+}: EntryDetailProps) {
     const [data, setData] = useState<DetailData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -223,6 +234,7 @@ export default function EntryDetail({ id, onBack, onDelete, existingTags }: Entr
             notes: data.notes_decrypted || '',
             totpSecret: data.totp_secret_decrypted || '',
             category: data.category || 'login',
+            projectId: data.project_id || projects[0]?.id || '',
             isFavorite: data.is_favorite,
             tags: data.tags ?? [],
             host: data.host || '',
@@ -396,6 +408,7 @@ export default function EntryDetail({ id, onBack, onDelete, existingTags }: Entr
                     totpSecretClear: editForm.totpSecret || null,
                     url: editForm.url || null,
                     category: editForm.category,
+                    projectId: editForm.projectId || null,
                     tags: editForm.tags,
                     host: editForm.host.trim() || null,
                     port: editForm.port.trim() || null,
@@ -463,6 +476,10 @@ export default function EntryDetail({ id, onBack, onDelete, existingTags }: Entr
     const categoryLabel = categoryMeta
         ? t.create[categoryMeta.labelKey]
         : data.category || t.create.cat_login;
+    const currentProject = projects.find(
+        (project) => project.id === (data.project_id || 'default')
+    );
+    const projectLabel = currentProject?.name.trim() || t.sidebar.default_project;
     const showEditWebsite =
         editForm.category === 'login' ||
         editForm.category === 'other' ||
@@ -619,6 +636,26 @@ export default function EntryDetail({ id, onBack, onDelete, existingTags }: Entr
             <div className="flex-1 overflow-auto">
                 {isEditing && (
                     <Panel title={t.create.section_organization}>
+                        {projects.length > 0 && (
+                            <Field label={t.create.label_project}>
+                                <select
+                                    value={editForm.projectId}
+                                    onChange={(e) =>
+                                        setEditForm((form) => ({
+                                            ...form,
+                                            projectId: e.target.value,
+                                        }))
+                                    }
+                                    className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                                >
+                                    {projects.map((project) => (
+                                        <option key={project.id} value={project.id}>
+                                            {project.name.trim() || t.sidebar.default_project}
+                                        </option>
+                                    ))}
+                                </select>
+                            </Field>
+                        )}
                         <Field label={t.detail.label_category}>
                             <CategorySelector
                                 value={editForm.category || 'login'}
@@ -829,6 +866,12 @@ export default function EntryDetail({ id, onBack, onDelete, existingTags }: Entr
                             ) : (
                                 <span className="text-muted-foreground/60">—</span>
                             )}
+                        </Field>
+                    )}
+
+                    {!isEditing && (
+                        <Field label={t.create.label_project}>
+                            <span>{projectLabel}</span>
                         </Field>
                     )}
 

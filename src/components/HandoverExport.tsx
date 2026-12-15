@@ -40,9 +40,11 @@ import { formatOpsSubtitle, normalizeTags } from '@/lib/ops';
 import { checkPasswordStrength, generatePassword } from '@/lib/password';
 import { copyToClipboardSafely } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
+import { entryProjectId, type Project } from '@/lib/projects';
 
 export interface HandoverExportProps {
     entries: VaultEntry[];
+    projects?: Project[];
     initialSelectedIds?: string[];
     onClose: () => void;
 }
@@ -106,12 +108,18 @@ function isMasterPasswordError(raw: string): boolean {
     );
 }
 
-export function HandoverExport({ entries, initialSelectedIds, onClose }: HandoverExportProps) {
+export function HandoverExport({
+    entries,
+    projects = [],
+    initialSelectedIds,
+    onClose,
+}: HandoverExportProps) {
     const language = useAppStore((state) => state.language);
     const clipboardClearDuration = useAppStore((state) => state.clipboardClearDuration);
     const t = translations[language];
 
     const [step, setStep] = useState<0 | 1 | 2>(0);
+    const [selectedProjects, setSelectedProjects] = useState<Set<string>>(() => new Set());
     const [selectedCategories, setSelectedCategories] = useState<Set<CategoryId>>(() => new Set());
     const [selectedTags, setSelectedTags] = useState<Set<string>>(() => new Set());
     const [searchQuery, setSearchQuery] = useState('');
@@ -132,6 +140,21 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
     const [error, setError] = useState<string | null>(null);
     const [result, setResult] = useState<ExportResult | null>(null);
 
+    const projectLabel = (projectId: string) =>
+        projects.find((project) => project.id === projectId)?.name.trim() ||
+        (projectId === 'default'
+            ? t.sidebar.default_project
+            : projects.find((project) => project.id === projectId)?.id || '');
+
+    const toggleProject = (projectId: string) => {
+        setSelectedProjects((prev) => {
+            const next = new Set(prev);
+            if (next.has(projectId)) next.delete(projectId);
+            else next.add(projectId);
+            return next;
+        });
+    };
+
     const allTags = useMemo(() => {
         const collected = normalizeTags(entries.flatMap((entry) => entry.tags ?? []));
         return collected.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -142,6 +165,10 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
 
         return entries
             .filter((entry) => {
+                if (selectedProjects.size > 0 && !selectedProjects.has(entryProjectId(entry))) {
+                    return false;
+                }
+
                 const category = normalizeCategoryId(entry.category);
                 if (selectedCategories.size > 0 && !selectedCategories.has(category)) {
                     return false;
@@ -159,6 +186,7 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
                         entry.host ?? '',
                         entry.db_name ?? '',
                         entry.url ?? '',
+                        projectLabel(entryProjectId(entry)),
                         ...tags,
                     ]
                         .join('\n')
@@ -169,7 +197,15 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
                 return true;
             })
             .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
-    }, [entries, searchQuery, selectedCategories, selectedTags]);
+    }, [
+        entries,
+        projects,
+        searchQuery,
+        selectedProjects,
+        selectedCategories,
+        selectedTags,
+        language,
+    ]);
 
     const toggleCategory = (id: CategoryId) => {
         setSelectedCategories((prev) => {
@@ -468,6 +504,37 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
             {step === 0 && (
                 <div className="flex min-h-0 flex-1 flex-col gap-3">
                     <div className="shrink-0 space-y-2.5">
+                        {projects.length > 0 && (
+                            <div>
+                                <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                                    {t.handover.filter_by_project}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {projects.map((project) => {
+                                        const active = selectedProjects.has(project.id);
+                                        const label =
+                                            project.name.trim() || t.sidebar.default_project;
+                                        return (
+                                            <button
+                                                key={project.id}
+                                                type="button"
+                                                onClick={() => toggleProject(project.id)}
+                                                aria-pressed={active}
+                                                className={cn(
+                                                    'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] transition-colors',
+                                                    active
+                                                        ? 'border-brand/30 bg-brand-soft font-medium text-brand'
+                                                        : 'border-border text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+                                                )}
+                                            >
+                                                {label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+
                         <div>
                             <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
                                 {t.handover.filter_by_category}
@@ -618,6 +685,7 @@ export function HandoverExport({ entries, initialSelectedIds, onClose }: Handove
                                                         {entry.title}
                                                     </span>
                                                     <span className="shrink-0 text-[10.5px] text-muted-foreground/70">
+                                                        {projectLabel(entryProjectId(entry))} ·{' '}
                                                         {t.create[meta.labelKey]}
                                                     </span>
                                                 </div>

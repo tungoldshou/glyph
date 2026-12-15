@@ -250,6 +250,27 @@ pub async fn reencrypt_vault(
         ));
     }
 
+    // Project names are encrypted metadata too (`project_id|name`).
+    let project_rows = sqlx::query("SELECT id, name FROM projects")
+        .fetch_all(pool)
+        .await
+        .map_err(crate::errors::redact_db)?;
+    let mut project_updates: Vec<(String, Option<String>)> = Vec::with_capacity(project_rows.len());
+    for row in project_rows {
+        let id: String = row.get("id");
+        let aad = encryption::entry_aad(&id, "name");
+        let name_clear = encryption::maybe_decrypt(row.get("name"), old_key.as_bytes(), &aad)
+            .map_err(|e| {
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt project name for project {}: {}",
+                    id, e
+                );
+                "CryptoError".to_string()
+            })?;
+        let new_name = encryption::maybe_encrypt(&name_clear, new_key.as_bytes(), &aad)?;
+        project_updates.push((id, new_name));
+    }
+
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
     sqlx::query("UPDATE vaults SET master_hash = ?, key_salt = ? WHERE id = ?")
@@ -296,6 +317,16 @@ pub async fn reencrypt_vault(
             .bind(db_engine)
             .bind(db_name)
             .bind(ssh_key)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::errors::redact_db)?;
+    }
+
+    for (id, name) in project_updates {
+        sqlx::query("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
             .bind(&now)
             .bind(id)
             .execute(&mut *tx)

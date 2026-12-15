@@ -64,6 +64,8 @@ pub struct ExportHandoverResult {
 pub struct HandoverEntry {
     pub title: String,
     #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -232,6 +234,16 @@ fn decrypt_row_to_handover(
         &encryption::entry_aad(&id, "password"),
     )?;
     let url = encryption::maybe_decrypt(row.get("url"), key, &encryption::entry_aad(&id, "url"))?;
+    let project_id: Option<String> = row.get("project_id");
+    let project_name_raw: Option<String> = row.get("project_name");
+    let project = match project_id {
+        Some(pid) => non_empty(encryption::maybe_decrypt(
+            project_name_raw,
+            key,
+            &encryption::entry_aad(&pid, "name"),
+        )?),
+        None => None,
+    };
     let category = encryption::maybe_decrypt(
         row.get("category"),
         key,
@@ -296,6 +308,7 @@ fn decrypt_row_to_handover(
 
     Ok(HandoverEntry {
         title,
+        project,
         category: non_empty(category),
         tags: decode_tags(tags_plain),
         username: non_empty(username),
@@ -355,7 +368,7 @@ pub async fn export_handover_from_pool(
 
     let wanted: HashSet<&str> = payload.entry_ids.iter().map(String::as_str).collect();
     let rows = sqlx::query(
-        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, tags, host, port, db_engine, db_name, encrypted_ssh_key FROM entries WHERE deleted_at IS NULL",
+        "SELECT e.id, e.title, e.username, e.encrypted_password, e.encrypted_notes, e.encrypted_totp_secret, e.url, e.category, e.tags, e.host, e.port, e.db_engine, e.db_name, e.encrypted_ssh_key, e.project_id, p.name AS project_name FROM entries e LEFT JOIN projects p ON p.id = e.project_id WHERE e.deleted_at IS NULL",
     )
     .fetch_all(pool)
     .await
@@ -422,6 +435,7 @@ fn render_csv(entries: &[HandoverEntry]) -> Result<String, String> {
         "db_engine",
         "db_name",
         "ssh_private_key",
+        "project",
     ])
     .map_err(crate::errors::redact_db)?;
 
@@ -440,6 +454,7 @@ fn render_csv(entries: &[HandoverEntry]) -> Result<String, String> {
             entry.db_engine.as_deref().unwrap_or(""),
             entry.db_name.as_deref().unwrap_or(""),
             entry.ssh_private_key.as_deref().unwrap_or(""),
+            entry.project.as_deref().unwrap_or(""),
         ])
         .map_err(crate::errors::redact_db)?;
     }
@@ -705,6 +720,9 @@ fn render_markdown_entry(out: &mut String, entry: &HandoverEntry) {
     out.push_str(&format!("### {title}\n\n"));
 
     let mut meta_lines: Vec<String> = Vec::new();
+    if let Some(project) = entry.project.as_deref().filter(|s| !s.trim().is_empty()) {
+        meta_lines.push(format!("- **Project:** {project}"));
+    }
     if let Some(cat) = entry.category.as_deref().filter(|s| !s.trim().is_empty()) {
         meta_lines.push(format!("- **Category:** {cat}"));
     }
@@ -972,6 +990,14 @@ pub async fn import_handover_html_into(
     let mut skipped: u32 = 0;
     let mut duplicates: u32 = 0;
     let mut rejected: Vec<RejectedRow> = Vec::new();
+    let mut project_ids: std::collections::HashMap<String, String> =
+        crate::commands::list_projects_in_pool(pool, key)
+            .await?
+            .into_iter()
+            .filter(|p| !p.name.trim().is_empty())
+            .map(|p| (p.name, p.id))
+            .collect();
+    let mut default_project: Option<String> = None;
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
     for (idx, entry) in doc.entries.iter().enumerate() {
@@ -1045,6 +1071,45 @@ pub async fn import_handover_html_into(
         let ssh_private_key_clear = non_empty(entry.ssh_private_key.clone())
             .filter(|s| !s.trim().is_empty())
             .map(Zeroizing::new);
+        let requested_project = non_empty(entry.project.clone())
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        let project_id = match requested_project {
+            Some(name) => {
+                if let Some(pid) = project_ids.get(&name) {
+                    pid.clone()
+                } else {
+                    let pid = uuid::Uuid::new_v4().to_string();
+                    let enc_name = encryption::maybe_encrypt(
+                        &Some(name.clone()),
+                        key,
+                        &encryption::entry_aad(&pid, "name"),
+                    )?;
+                    let now = chrono::Utc::now().to_rfc3339();
+                    sqlx::query(
+                        "INSERT INTO projects (id, vault_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(&pid)
+                    .bind(&vault_id)
+                    .bind(&enc_name)
+                    .bind(&now)
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(crate::errors::redact_db)?;
+                    project_ids.insert(name, pid.clone());
+                    pid
+                }
+            }
+            None => match &default_project {
+                Some(pid) => pid.clone(),
+                None => {
+                    let pid = crate::commands::default_project_id(&mut *tx, &vault_id).await?;
+                    default_project = Some(pid.clone());
+                    pid
+                }
+            },
+        };
 
         let id = uuid::Uuid::new_v4().to_string();
         let encrypted_password = encryption::encrypt_aad(
@@ -1114,6 +1179,7 @@ pub async fn import_handover_html_into(
                 db_engine: enc_db_engine,
                 db_name: enc_db_name,
                 encrypted_ssh_key,
+                project_id: Some(project_id),
             },
         )
         .await?;
@@ -1778,7 +1844,7 @@ const HANDOVER_HTML_TEMPLATE: &str = r##"<!DOCTYPE html>
 
   function downloadCsv() {
     if (!state.doc) return;
-    var header = ['title', 'username', 'password', 'notes', 'totp', 'url', 'category', 'tags', 'host', 'port', 'db_engine', 'db_name', 'ssh_private_key'];
+    var header = ['title', 'username', 'password', 'notes', 'totp', 'url', 'category', 'tags', 'host', 'port', 'db_engine', 'db_name', 'ssh_private_key', 'project'];
     var rows = [header].concat(state.doc.entries.map(function (entry) {
       return [
         entry.title,

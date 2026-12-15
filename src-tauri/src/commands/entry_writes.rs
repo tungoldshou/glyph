@@ -27,6 +27,7 @@ pub struct NewEntryRow {
     pub db_engine: Option<String>,
     pub db_name: Option<String>,
     pub encrypted_ssh_key: Option<String>,
+    pub project_id: Option<String>,
 }
 
 /// Insert one entry, always stamping `created_at`/`updated_at` as RFC3339.
@@ -41,8 +42,8 @@ where
 
     sqlx::query(
         r#"
-        INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, tags, host, port, db_engine, db_name, encrypted_ssh_key, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, tags, host, port, db_engine, db_name, encrypted_ssh_key, project_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&entry.id)
@@ -61,6 +62,7 @@ where
     .bind(&entry.db_engine)
     .bind(&entry.db_name)
     .bind(&entry.encrypted_ssh_key)
+    .bind(&entry.project_id)
     .bind(&now)
     .bind(&now)
     .execute(executor)

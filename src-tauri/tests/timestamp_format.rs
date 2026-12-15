@@ -120,6 +120,7 @@ fn sample_row(vault_id: &str, id: &str) -> NewEntryRow {
         db_engine: None,
         db_name: None,
         encrypted_ssh_key: None,
+        project_id: None,
     }
 }
 

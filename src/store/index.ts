@@ -7,6 +7,7 @@ export interface VaultEntry {
     username?: string;
     url?: string;
     category?: string;
+    project_id?: string | null;
     tags?: string[];
     host?: string;
     port?: string;

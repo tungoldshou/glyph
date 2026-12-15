@@ -33,7 +33,7 @@ pub async fn export_entries(
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, tags, host, port, db_engine, db_name, encrypted_ssh_key FROM entries WHERE deleted_at IS NULL"
+        "SELECT e.id, e.title, e.username, e.encrypted_password, e.encrypted_notes, e.encrypted_totp_secret, e.url, e.category, e.tags, e.host, e.port, e.db_engine, e.db_name, e.encrypted_ssh_key, e.project_id, p.name AS project_name FROM entries e LEFT JOIN projects p ON p.id = e.project_id WHERE e.deleted_at IS NULL"
     )
     .fetch_all(&pool)
     .await
@@ -56,6 +56,7 @@ pub async fn export_entries(
         "db_engine",
         "db_name",
         "ssh_private_key",
+        "project",
     ])
     .map_err(crate::errors::redact_db)?;
 
@@ -142,6 +143,17 @@ pub async fn export_entries(
             }
             None => "".to_string(),
         };
+        let project_id: Option<String> = row.get("project_id");
+        let project_name_raw: Option<String> = row.get("project_name");
+        let project = match project_id {
+            Some(pid) => encryption::maybe_decrypt(
+                project_name_raw,
+                key.as_bytes(),
+                &encryption::entry_aad(&pid, "name"),
+            )?
+            .unwrap_or_default(),
+            None => String::new(),
+        };
 
         wtr.write_record(&[
             title,
@@ -157,6 +169,7 @@ pub async fn export_entries(
             db_engine.unwrap_or_default(),
             db_name.unwrap_or_default(),
             ssh_private_key,
+            project,
         ])
         .map_err(crate::errors::redact_db)?;
     }
@@ -217,6 +230,7 @@ struct ColumnMap {
     db_engine: Option<usize>,
     db_name: Option<usize>,
     ssh_private_key: Option<usize>,
+    project: Option<usize>,
 }
 
 impl ColumnMap {
@@ -236,6 +250,7 @@ impl ColumnMap {
             db_engine: None,
             db_name: None,
             ssh_private_key: None,
+            project: None,
         }
     }
 
@@ -255,6 +270,7 @@ impl ColumnMap {
             db_engine: None,
             db_name: None,
             ssh_private_key: None,
+            project: None,
         };
         for (idx, header) in headers.iter().enumerate() {
             let normalized = header.trim().to_ascii_lowercase();
@@ -272,6 +288,7 @@ impl ColumnMap {
                 "db_engine" => &mut map.db_engine,
                 "db_name" => &mut map.db_name,
                 "ssh_private_key" => &mut map.ssh_private_key,
+                "project" | "project_name" => &mut map.project,
                 _ => continue,
             };
             if slot.is_none() {
@@ -559,6 +576,15 @@ pub async fn import_csv_into(
     let mut duplicates: u32 = 0;
     let mut rejected: Vec<RejectedRow> = Vec::new();
 
+    let mut project_ids: std::collections::HashMap<String, String> =
+        crate::commands::list_projects_in_pool(pool, key)
+            .await?
+            .into_iter()
+            .filter(|p| !p.name.trim().is_empty())
+            .map(|p| (p.name, p.id))
+            .collect();
+    let mut default_project: Option<String> = None;
+
     let mut tx = pool.begin().await.map_err(crate::errors::redact_db)?;
 
     // Bad rows are skipped rather than aborting the whole import — the preview
@@ -650,6 +676,44 @@ pub async fn import_csv_into(
             .filter(|s| !s.trim().is_empty())
             .map(|s| Zeroizing::new(s.to_string()));
 
+        let project_id = match column_value(&record, columns.project).and_then(opt_string) {
+            Some(name) => {
+                if let Some(pid) = project_ids.get(&name) {
+                    pid.clone()
+                } else {
+                    let pid = uuid::Uuid::new_v4().to_string();
+                    let enc_name = encryption::maybe_encrypt(
+                        &Some(name.clone()),
+                        key,
+                        &encryption::entry_aad(&pid, "name"),
+                    )?;
+                    let now = chrono::Utc::now().to_rfc3339();
+                    sqlx::query(
+                        "INSERT INTO projects (id, vault_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(&pid)
+                    .bind(&vault_id)
+                    .bind(&enc_name)
+                    .bind(&now)
+                    .bind(&now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(crate::errors::redact_db)?;
+                    project_ids.insert(name, pid.clone());
+                    pid
+                }
+            }
+            None => match &default_project {
+                Some(pid) => pid.clone(),
+                None => {
+                    let pid =
+                        crate::commands::default_project_id(&mut *tx, &vault_id).await?;
+                    default_project = Some(pid.clone());
+                    pid
+                }
+            },
+        };
+
         let id = uuid::Uuid::new_v4().to_string();
 
         let encrypted_password = encryption::encrypt_aad(
@@ -720,6 +784,7 @@ pub async fn import_csv_into(
                 db_engine: enc_db_engine,
                 db_name: enc_db_name,
                 encrypted_ssh_key,
+                project_id: Some(project_id),
             },
         )
         .await?;
