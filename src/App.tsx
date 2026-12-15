@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 
 import { useAutoLock } from './hooks/useAutoLock';
 import { useAutoBackup } from './hooks/useAutoBackup';
+import { useUpdater } from './hooks/useUpdater';
+import { UpdateModal } from '@/components/UpdateBanner';
 
 function App() {
     const [initialized, setInitialized] = useState<boolean | null>(null);
@@ -17,10 +19,12 @@ function App() {
     const [retrying, setRetrying] = useState(false);
     const isAuthenticated = useAppStore((state) => state.isAuthenticated);
     const language = useAppStore((state) => state.language);
+    const autoCheckUpdates = useAppStore((state) => state.autoCheckUpdates);
     const t = translations[language];
 
     useAutoLock();
     useAutoBackup();
+    useUpdater({ autoCheck: autoCheckUpdates });
 
     const checkInit = useCallback(async () => {
         setRetrying(true);
@@ -57,6 +61,7 @@ function App() {
         return (
             <>
                 {toaster}
+                <UpdateModal />
                 <div className="flex h-screen items-center justify-center bg-background text-foreground px-6">
                     <div className="max-w-md w-full text-center">
                         <div className="mx-auto mb-4 h-10 w-10 rounded-lg bg-destructive/10 text-destructive flex items-center justify-center">
@@ -102,6 +107,7 @@ function App() {
     return (
         <>
             {toaster}
+            <UpdateModal />
 
             {!initialized ? (
                 <Login isSetup={true} onSuccess={() => setInitialized(true)} />

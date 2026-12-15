@@ -14,6 +14,10 @@ import {
     AlertTriangle,
     ChevronDown,
     ChevronRight,
+    Share2,
+    Eye,
+    EyeOff,
+    RefreshCw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { backupKindLabel, type BackupInfo, type TranslationBundle } from '@/lib/backup';
@@ -23,6 +27,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useUpdater } from '@/hooks/useUpdater';
 
 /** Matches `MAX_REJECTED_DETAIL` in the Rust importer; the backend caps there. */
 const MAX_REJECTED_ROWS = 200;
@@ -60,6 +65,14 @@ interface ImportPreviewError {
 interface ImportPreview {
     valid: ImportPreviewItem[];
     errors: ImportPreviewError[];
+}
+
+type PendingImport =
+    | { kind: 'csv'; path: string; preview: ImportPreview }
+    | { kind: 'handover'; path: string; passphrase: string; preview: ImportPreview };
+
+export interface SettingsProps {
+    onOpenHandover?: () => void;
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -113,7 +126,7 @@ function importRejectReason(token: string, t: TranslationBundle): string {
     }
 }
 
-export default function Settings() {
+export default function Settings({ onOpenHandover }: SettingsProps) {
     const language = useAppStore((state) => state.language);
     const setLanguage = useAppStore((state) => state.setLanguage);
     const autoLockDuration = useAppStore((state) => state.autoLockDuration);
@@ -122,24 +135,36 @@ export default function Settings() {
     const setClipboardClearDuration = useAppStore((state) => state.setClipboardClearDuration);
     const autoBackupInterval = useAppStore((state) => state.autoBackupInterval);
     const setAutoBackupInterval = useAppStore((state) => state.setAutoBackupInterval);
+    const autoCheckUpdates = useAppStore((state) => state.autoCheckUpdates);
+    const setAutoCheckUpdates = useAppStore((state) => state.setAutoCheckUpdates);
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
     const t = translations[language];
+    const {
+        status: updateStatus,
+        currentVersion: updaterVersion,
+        availableVersion,
+        error: updateError,
+        checkForUpdates,
+        openUpdateModal,
+    } = useUpdater();
 
     const [processing, setProcessing] = useState(false);
     const [showChangePassword, setShowChangePassword] = useState(false);
     const [changePwdForm, setChangePwdForm] = useState({ old: '', new: '', confirm: '' });
     const [changePwdError, setChangePwdError] = useState('');
     const [backupList, setBackupList] = useState<BackupInfo[]>([]);
-    const [importPreview, setImportPreview] = useState<{
-        path: string;
-        preview: ImportPreview;
-    } | null>(null);
+    const [importPreview, setImportPreview] = useState<PendingImport | null>(null);
     // The toast carries the counts, but "60 skipped" is not actionable on its
     // own — this holds the refused rows so the user can see which ones.
     const [rejectedImport, setRejectedImport] = useState<ImportResult | null>(null);
     const [showRejectedDetails, setShowRejectedDetails] = useState(true);
     const [showExportConfirm, setShowExportConfirm] = useState(false);
     const [appVersion, setAppVersion] = useState('');
+    const [handoverPath, setHandoverPath] = useState<string | null>(null);
+    const [handoverPassphrase, setHandoverPassphrase] = useState('');
+    const [showHandoverPassphrase, setShowHandoverPassphrase] = useState(false);
+    const [handoverError, setHandoverError] = useState('');
+    const [handoverUnlocking, setHandoverUnlocking] = useState(false);
 
     const rejectedRows = rejectedImport?.rejected ?? [];
     const rejectedTotal = (rejectedImport?.skipped ?? 0) + (rejectedImport?.duplicates ?? 0);
@@ -147,6 +172,24 @@ export default function Settings() {
     // the counts; say so rather than letting the user assume these were all.
     const rejectedCapped =
         rejectedRows.length > MAX_REJECTED_ROWS || rejectedRows.length < rejectedTotal;
+
+    const displayedVersion = updaterVersion || appVersion;
+    const updaterBusy =
+        updateStatus === 'checking' ||
+        updateStatus === 'downloading' ||
+        updateStatus === 'installing' ||
+        updateStatus === 'restarting';
+    const updateStatusHint =
+        updateStatus === 'checking'
+            ? t.updater.checking
+            : updateStatus === 'up-to-date'
+              ? t.updater.up_to_date.replace('{version}', displayedVersion)
+              : updateStatus === 'not-configured'
+                ? t.updater.settings_not_configured
+                : updateStatus === 'error'
+                  ? t.updater.error_check.replace('{error}', updateError || '')
+                  : null;
+    const handoverFileName = handoverPath ? handoverPath.split(/[\\/]/).pop() || handoverPath : '';
 
     useEffect(() => {
         invoke<BackupInfo[]>('list_backups').then(setBackupList).catch(console.error);
@@ -220,7 +263,7 @@ export default function Settings() {
                 const preview = await invoke<ImportPreview>('preview_import_csv', {
                     path: filePath,
                 });
-                setImportPreview({ path: filePath, preview });
+                setImportPreview({ kind: 'csv', path: filePath, preview });
             }
         } catch (e) {
             toast.error(String(e));
@@ -229,17 +272,91 @@ export default function Settings() {
         }
     };
 
-    const handleConfirmImport = async () => {
-        if (!importPreview) return;
+    const handlePickHandover = async () => {
         setProcessing(true);
         try {
-            const result = await invoke<ImportResult>('import_csv', { path: importPreview.path });
+            const filePath = await open({
+                multiple: false,
+                filters: [{ name: 'Glyph Handover HTML', extensions: ['html', 'htm'] }],
+            });
+            if (filePath) {
+                setHandoverPath(filePath);
+                setHandoverPassphrase('');
+                setShowHandoverPassphrase(false);
+                setHandoverError('');
+            }
+        } catch (e) {
+            toast.error(String(e));
+        } finally {
+            setProcessing(false);
+        }
+    };
+
+    const closeHandoverPassphrase = () => {
+        if (handoverUnlocking) return;
+        setHandoverPath(null);
+        setHandoverPassphrase('');
+        setShowHandoverPassphrase(false);
+        setHandoverError('');
+    };
+
+    const handleUnlockHandover = async () => {
+        if (!handoverPath || handoverUnlocking) return;
+        setHandoverUnlocking(true);
+        setHandoverError('');
+        try {
+            const path = handoverPath;
+            const passphrase = handoverPassphrase;
+            const preview = await invoke<ImportPreview>('preview_import_handover', {
+                path,
+                passphrase,
+            });
+            setHandoverPath(null);
+            setHandoverPassphrase('');
+            setShowHandoverPassphrase(false);
+            setHandoverError('');
+            setImportPreview({ kind: 'handover', path, passphrase, preview });
+        } catch (e) {
+            const message = String(e);
+            const lower = message.toLowerCase();
+            if (
+                lower.includes('invalidhandoverpassphrase') ||
+                lower.includes('decrypt') ||
+                lower.includes('passphrase')
+            ) {
+                setHandoverError(t.handover.import_handover_wrong_pass);
+            } else {
+                setHandoverError(message);
+            }
+        } finally {
+            setHandoverUnlocking(false);
+        }
+    };
+
+    const closeImportPreview = () => {
+        if (processing) return;
+        setImportPreview(null);
+    };
+
+    const handleConfirmImport = async () => {
+        if (!importPreview) return;
+        const pending = importPreview;
+        setProcessing(true);
+        try {
+            const result =
+                pending.kind === 'handover'
+                    ? await invoke<ImportResult>('import_handover', {
+                          path: pending.path,
+                          passphrase: pending.passphrase,
+                      })
+                    : await invoke<ImportResult>('import_csv', { path: pending.path });
             toast.success(
                 t.settings.import_result
                     .replace('{imported}', String(result.imported ?? 0))
                     .replace('{skipped}', String(result.skipped ?? 0))
                     .replace('{duplicates}', String(result.duplicates ?? 0))
             );
+            // Dropping the pending import also drops any temporary passphrase.
             setImportPreview(null);
             // The preview is gone, so the refused rows need their own panel —
             // otherwise the only trace of them is a number in a toast.
@@ -360,6 +477,28 @@ export default function Settings() {
                         disabled={processing}
                     >
                         <Download className="h-3 w-3 mr-1.5" /> {t.settings.export_button}
+                    </Button>
+                </Row>
+                <Row label={t.settings.handover_export} hint={t.settings.handover_export_hint}>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-3 text-[12px]"
+                        onClick={() => onOpenHandover?.()}
+                        disabled={processing}
+                    >
+                        <Share2 className="h-3 w-3 mr-1.5" /> {t.settings.handover_button}
+                    </Button>
+                </Row>
+                <Row label={t.handover.import_handover} hint={t.handover.import_handover_hint}>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-3 text-[12px]"
+                        onClick={() => void handlePickHandover()}
+                        disabled={processing}
+                    >
+                        <Upload className="h-3 w-3 mr-1.5" /> {t.settings.import_button}
                     </Button>
                 </Row>
             </Section>
@@ -518,6 +657,70 @@ export default function Settings() {
                 </div>
             </Section>
 
+            <Section title={t.updater.settings_section}>
+                <Row
+                    label={t.updater.settings_auto_check}
+                    hint={t.updater.settings_auto_check_hint}
+                >
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoCheckUpdates}
+                        aria-label={t.updater.settings_auto_check}
+                        onClick={() => setAutoCheckUpdates(!autoCheckUpdates)}
+                        className={cn(
+                            'relative inline-flex h-5 w-9 items-center rounded-full border transition-colors outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                            autoCheckUpdates ? 'bg-brand border-brand' : 'bg-muted border-border'
+                        )}
+                    >
+                        <span
+                            className={cn(
+                                'inline-block h-3.5 w-3.5 rounded-full bg-background shadow-sm transition-transform',
+                                autoCheckUpdates ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                            )}
+                        />
+                    </button>
+                </Row>
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                    <div className="min-w-0">
+                        <div className="text-[13px] text-foreground">
+                            v{displayedVersion || '…'}
+                        </div>
+                        {updateStatusHint && (
+                            <div className="mt-0.5 text-[12px] text-muted-foreground">
+                                {updateStatusHint}
+                            </div>
+                        )}
+                        {updateStatus === 'available' && availableVersion && (
+                            <button
+                                type="button"
+                                onClick={openUpdateModal}
+                                className="mt-1 inline-flex items-center gap-1 text-[12px] font-medium text-brand hover:underline"
+                            >
+                                <Download className="h-3 w-3" />
+                                {t.updater.button_update.replace('{version}', availableVersion)}
+                            </button>
+                        )}
+                    </div>
+                    <div className="flex-shrink-0">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-3 text-[12px]"
+                            onClick={() => void checkForUpdates(true)}
+                            disabled={updaterBusy}
+                        >
+                            {updateStatus === 'checking' ? (
+                                <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
+                            ) : (
+                                <RefreshCw className="h-3 w-3 mr-1.5" />
+                            )}
+                            {t.updater.settings_check_now}
+                        </Button>
+                    </div>
+                </div>
+            </Section>
+
             {showChangePassword && (
                 <div
                     className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
@@ -664,10 +867,114 @@ export default function Settings() {
                 </div>
             )}
 
+            {handoverPath && (
+                <div
+                    className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
+                    onClick={closeHandoverPassphrase}
+                >
+                    <div
+                        className="bg-card border border-border rounded-lg w-full max-w-sm p-5"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-[14px] font-semibold">
+                                {t.handover.import_handover_passphrase_title}
+                            </h3>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 text-muted-foreground"
+                                onClick={closeHandoverPassphrase}
+                                disabled={handoverUnlocking}
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </Button>
+                        </div>
+                        <div className="space-y-3">
+                            <p className="text-[12px] text-muted-foreground leading-relaxed">
+                                {t.handover.import_handover_passphrase_hint.replace(
+                                    '{filename}',
+                                    handoverFileName
+                                )}
+                            </p>
+                            <div className="relative">
+                                <Input
+                                    type={showHandoverPassphrase ? 'text' : 'password'}
+                                    value={handoverPassphrase}
+                                    onChange={(e) => {
+                                        setHandoverPassphrase(e.target.value);
+                                        setHandoverError('');
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            void handleUnlockHandover();
+                                        }
+                                    }}
+                                    placeholder={t.handover.passphrase_placeholder}
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    className="h-8 pr-8 font-mono"
+                                    autoFocus
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowHandoverPassphrase((prev) => !prev)}
+                                    className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground"
+                                    aria-label={
+                                        showHandoverPassphrase
+                                            ? t.login.hide_password
+                                            : t.login.show_password
+                                    }
+                                    title={
+                                        showHandoverPassphrase
+                                            ? t.login.hide_password
+                                            : t.login.show_password
+                                    }
+                                >
+                                    {showHandoverPassphrase ? (
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <Eye className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                            </div>
+                            {handoverError && (
+                                <p className="text-[12px] text-destructive">{handoverError}</p>
+                            )}
+                            <div className="flex justify-end gap-1.5 pt-1">
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={closeHandoverPassphrase}
+                                    disabled={handoverUnlocking}
+                                >
+                                    {t.detail.button_cancel}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    onClick={() => void handleUnlockHandover()}
+                                    disabled={handoverUnlocking || !handoverPassphrase}
+                                >
+                                    {handoverUnlocking ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <>
+                                            <Lock className="h-3.5 w-3.5 mr-1.5" />
+                                            {t.handover.import_handover_unlock}
+                                        </>
+                                    )}
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {importPreview && (
                 <div
                     className="fixed inset-0 z-50 bg-background/80 flex items-center justify-center p-4"
-                    onClick={() => !processing && setImportPreview(null)}
+                    onClick={closeImportPreview}
                 >
                     <div
                         className="bg-card border border-border rounded-lg w-full max-w-lg flex flex-col max-h-[80vh]"
@@ -694,7 +1001,8 @@ export default function Settings() {
                                 variant="ghost"
                                 size="icon"
                                 className="h-7 w-7 text-muted-foreground"
-                                onClick={() => !processing && setImportPreview(null)}
+                                onClick={closeImportPreview}
+                                disabled={processing}
                             >
                                 <X className="h-3.5 w-3.5" />
                             </Button>
@@ -765,7 +1073,7 @@ export default function Settings() {
                                 variant="ghost"
                                 size="sm"
                                 disabled={processing}
-                                onClick={() => setImportPreview(null)}
+                                onClick={closeImportPreview}
                             >
                                 {t.detail.button_cancel}
                             </Button>

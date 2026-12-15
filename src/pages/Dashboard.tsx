@@ -18,12 +18,19 @@ import {
     ArrowDownAZ,
     Clock,
     AlertTriangle,
+    Tag,
+    CheckSquare,
+    Terminal,
+    Share2,
+    X,
+    Loader2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { translations } from '@/lib/i18n';
 import { copyToClipboardSafely } from '@/lib/clipboard';
 import { avatarFor } from '@/lib/avatar';
+import { buildSafeCliCommand, formatOpsSubtitle, normalizeTags } from '@/lib/ops';
 import Fuse from 'fuse.js';
 import { toast } from 'sonner';
 import * as OTPAuth from 'otpauth';
@@ -32,9 +39,13 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import EntryDetail from '../components/EntryDetail';
 import CreateEntry from '../components/CreateEntry';
 import Settings from '../components/Settings';
+import HandoverExport from '../components/HandoverExport';
+import { UpdateTriggerButton } from '@/components/UpdateBanner';
 import { CATEGORIES } from '@/components/CategorySelector';
 
-type ViewState = 'list' | 'favorites' | 'trash' | 'create' | 'detail' | 'settings';
+type ViewState = 'list' | 'favorites' | 'trash' | 'create' | 'detail' | 'settings' | 'handover';
+
+type BatchPanel = 'none' | 'add_tag' | 'remove_tag' | 'category';
 
 export default function Dashboard() {
     const setAuthenticated = useAppStore((state) => state.setAuthenticated);
@@ -48,11 +59,20 @@ export default function Dashboard() {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+    const [selectedTag, setSelectedTag] = useState<string | null>(null);
     const [allEntries, setAllEntries] = useState<VaultEntry[]>([]);
     const [allTrash, setAllTrash] = useState<VaultEntry[]>([]);
     const [highlightedIndex, setHighlightedIndex] = useState(0);
     const [refreshTick, setRefreshTick] = useState(0);
     const [loadError, setLoadError] = useState<string | null>(null);
+
+    const [selectMode, setSelectMode] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+    const [handoverInitialIds, setHandoverInitialIds] = useState<string[]>([]);
+    const [batchPanel, setBatchPanel] = useState<BatchPanel>('none');
+    const [batchTagInput, setBatchTagInput] = useState('');
+    const [batchCategory, setBatchCategory] = useState('login');
+    const [batchBusy, setBatchBusy] = useState(false);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
     const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -68,7 +88,7 @@ export default function Dashboard() {
             if (view === 'trash') {
                 const data = await invoke<VaultEntry[]>('get_trash_entries');
                 setAllTrash(data);
-            } else if (view === 'list' || view === 'favorites') {
+            } else if (view === 'list' || view === 'favorites' || view === 'handover') {
                 const data = await invoke<VaultEntry[]>('get_entries');
                 setAllEntries(data);
             }
@@ -135,20 +155,36 @@ export default function Dashboard() {
     );
 
     useEffect(() => {
-        if (isListView) fetchData();
+        if (isListView || view === 'handover') fetchData();
     }, [view, refreshTick, fetchData, isListView]);
+
+    // Multi-select is only meaningful on the active list and favorites views.
+    useEffect(() => {
+        if (view !== 'list' && view !== 'favorites') {
+            setSelectMode(false);
+            setSelectedIds(new Set());
+            setBatchPanel('none');
+            setBatchTagInput('');
+        }
+    }, [view]);
 
     const baseList = useMemo(() => {
         if (view === 'trash') return allTrash;
         if (view === 'favorites') return allEntries.filter((e) => e.is_favorite);
-        if (selectedCategory)
-            return allEntries.filter((e) => (e.category || 'login') === selectedCategory);
-        return allEntries;
-    }, [view, allEntries, allTrash, selectedCategory]);
+        return allEntries.filter((e) => {
+            if (selectedCategory && (e.category || 'login') !== selectedCategory) return false;
+            if (selectedTag && !(e.tags ?? []).includes(selectedTag)) return false;
+            return true;
+        });
+    }, [view, allEntries, allTrash, selectedCategory, selectedTag]);
 
     // Build Fuse index only when the underlying list changes, not on every keystroke.
     const fuse = useMemo(
-        () => new Fuse(baseList, { keys: ['title', 'username', 'url'], threshold: 0.4 }),
+        () =>
+            new Fuse(baseList, {
+                keys: ['title', 'username', 'url', 'host', 'db_name', 'tags'],
+                threshold: 0.4,
+            }),
         [baseList]
     );
 
@@ -221,7 +257,7 @@ export default function Dashboard() {
 
     useEffect(() => {
         setHighlightedIndex(0);
-    }, [view, selectedCategory, searchQuery]);
+    }, [view, selectedCategory, selectedTag, searchQuery]);
 
     useEffect(() => {
         if (highlightedIndex >= currentList.length) {
@@ -238,6 +274,40 @@ export default function Dashboard() {
             rowVirtualizer.scrollToIndex(vIdx, { align: 'auto' });
         }
     }, [highlightedIndex, rowIdxToVirtual, rowVirtualizer]);
+
+    const toggleSelectId = useCallback((id: string) => {
+        setSelectedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    }, []);
+
+    const exitSelectMode = useCallback(() => {
+        setSelectMode(false);
+        setSelectedIds(new Set());
+        setBatchPanel('none');
+        setBatchTagInput('');
+    }, []);
+
+    const toggleSelectMode = useCallback(() => {
+        if (selectMode) {
+            exitSelectMode();
+        } else {
+            setSelectMode(true);
+        }
+    }, [selectMode, exitSelectMode]);
+
+    const openHandover = useCallback((initialIds: string[] = []) => {
+        setHandoverInitialIds(initialIds);
+        setSelectMode(false);
+        setSelectedIds(new Set());
+        setBatchPanel('none');
+        setBatchTagInput('');
+        setSelectedId(null);
+        setView('handover');
+    }, []);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -291,13 +361,20 @@ export default function Dashboard() {
                 return;
             }
             if (e.key === 'Escape') {
-                if (selectedId) {
+                if (selectMode) {
+                    exitSelectMode();
+                } else if (view === 'handover') {
+                    setHandoverInitialIds([]);
+                    setView('list');
+                } else if (selectedId) {
                     setSelectedId(null);
                     setView('list');
                 } else if (view === 'create' || view === 'settings' || view === 'favorites') {
                     setView('list');
                 } else if (searchQuery) {
                     setSearchQuery('');
+                } else if (selectedTag) {
+                    setSelectedTag(null);
                 }
                 return;
             }
@@ -317,8 +394,12 @@ export default function Dashboard() {
                     const target = currentList[highlightedIndex];
                     if (target) {
                         e.preventDefault();
-                        setSelectedId(target.id);
-                        setView('detail');
+                        if (selectMode) {
+                            toggleSelectId(target.id);
+                        } else {
+                            setSelectedId(target.id);
+                            setView('detail');
+                        }
                     }
                     return;
                 }
@@ -330,12 +411,16 @@ export default function Dashboard() {
         view,
         selectedId,
         searchQuery,
+        selectedTag,
         isListView,
         currentList,
         highlightedIndex,
         copyPasswordById,
         copyTOTPById,
         copyToClipboard,
+        selectMode,
+        toggleSelectId,
+        exitSelectMode,
         t,
     ]);
 
@@ -349,6 +434,35 @@ export default function Dashboard() {
         }
         return { total: allEntries.length, favs, byCategory };
     }, [allEntries]);
+
+    const tagCounts = useMemo(() => {
+        const map = new Map<string, number>();
+        for (const entry of allEntries) {
+            for (const tag of normalizeTags(entry.tags ?? [])) {
+                map.set(tag, (map.get(tag) ?? 0) + 1);
+            }
+        }
+        return Array.from(map.entries())
+            .map(([tag, count]) => ({ tag, count }))
+            .sort(
+                (a, b) =>
+                    b.count - a.count ||
+                    a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' })
+            );
+    }, [allEntries]);
+
+    const allTags = useMemo(() => tagCounts.map((item) => item.tag), [tagCounts]);
+
+    const selectedEntryTags = useMemo(() => {
+        const set = new Set<string>();
+        for (const entry of allEntries) {
+            if (!selectedIds.has(entry.id)) continue;
+            for (const tag of normalizeTags(entry.tags ?? [])) set.add(tag);
+        }
+        return Array.from(set).sort((a, b) =>
+            a.localeCompare(b, undefined, { sensitivity: 'base' })
+        );
+    }, [allEntries, selectedIds]);
 
     const triggerRefresh = useCallback(() => setRefreshTick((t) => t + 1), []);
 
@@ -376,6 +490,65 @@ export default function Dashboard() {
     const handleCopyTOTP = (e: React.MouseEvent, id: string) => {
         e.stopPropagation();
         copyTOTPById(id);
+    };
+    const handleCopyCli = (e: React.MouseEvent, command: string) => {
+        e.stopPropagation();
+        copyToClipboard(command, t.dashboard.label_cli);
+    };
+
+    const openBatchPanel = (panel: Exclude<BatchPanel, 'none'>) => {
+        if (batchPanel === panel) {
+            setBatchPanel('none');
+            return;
+        }
+        setBatchPanel(panel);
+        if (panel === 'add_tag') {
+            setBatchTagInput('');
+        } else if (panel === 'remove_tag') {
+            setBatchTagInput(selectedEntryTags[0] ?? '');
+        } else if (panel === 'category') {
+            const first = allEntries.find((entry) => selectedIds.has(entry.id));
+            setBatchCategory(first?.category || 'login');
+        }
+    };
+
+    const batchValue =
+        batchPanel === 'add_tag'
+            ? batchTagInput.trim()
+            : batchPanel === 'remove_tag'
+              ? batchTagInput
+              : batchPanel === 'category'
+                ? batchCategory
+                : '';
+
+    const handleBatchApply = async () => {
+        if (selectedIds.size === 0 || batchBusy || batchPanel === 'none' || !batchValue) return;
+        const ids = Array.from(selectedIds);
+        let addTags: string[] = [];
+        let removeTags: string[] = [];
+        let category: string | null = null;
+        if (batchPanel === 'add_tag') {
+            addTags = [batchTagInput.trim()];
+        } else if (batchPanel === 'remove_tag') {
+            removeTags = [batchTagInput];
+        } else {
+            category = batchCategory;
+        }
+        setBatchBusy(true);
+        try {
+            const updated = await invoke<number>('batch_update_entries', {
+                payload: { ids, addTags, removeTags, category },
+            });
+            toast.success(t.dashboard.batch_updated.replace('{count}', String(updated)));
+            setBatchPanel('none');
+            setBatchTagInput('');
+            triggerRefresh();
+        } catch (e) {
+            console.error(e);
+            toast.error(t.dashboard.batch_failed);
+        } finally {
+            setBatchBusy(false);
+        }
     };
 
     const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent);
@@ -423,6 +596,8 @@ export default function Dashboard() {
         </button>
     );
 
+    const showBatchToolbar = selectMode && (view === 'list' || view === 'favorites');
+
     return (
         <div className="flex h-screen bg-background overflow-hidden font-sans text-foreground">
             <aside className="w-[220px] flex-shrink-0 bg-sidebar border-r border-border flex flex-col select-none">
@@ -434,10 +609,11 @@ export default function Dashboard() {
                             icon={Inbox}
                             label={t.sidebar.all_items}
                             count={counts.total}
-                            active={view === 'list' && !selectedCategory}
+                            active={view === 'list' && !selectedCategory && !selectedTag}
                             onClick={() => {
                                 setView('list');
                                 setSelectedCategory(null);
+                                setSelectedTag(null);
                                 setSelectedId(null);
                             }}
                         />
@@ -449,6 +625,7 @@ export default function Dashboard() {
                             onClick={() => {
                                 setView('favorites');
                                 setSelectedCategory(null);
+                                setSelectedTag(null);
                                 setSelectedId(null);
                             }}
                         />
@@ -459,6 +636,8 @@ export default function Dashboard() {
                             danger
                             onClick={() => {
                                 setView('trash');
+                                setSelectedCategory(null);
+                                setSelectedTag(null);
                                 setSelectedId(null);
                             }}
                         />
@@ -471,7 +650,6 @@ export default function Dashboard() {
                         <div className="space-y-px">
                             {CATEGORIES.map((cat) => {
                                 const Icon = cat.icon;
-                                // @ts-ignore
                                 const label = t.create[cat.labelKey];
                                 const active = selectedCategory === cat.id && view === 'list';
                                 return (
@@ -491,9 +669,44 @@ export default function Dashboard() {
                             })}
                         </div>
                     </div>
+
+                    <div className="mt-5">
+                        <div className="px-2 mb-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground/60">
+                            {t.sidebar.tags}
+                        </div>
+                        {tagCounts.length === 0 ? (
+                            <div className="px-2 py-1 text-[11.5px] text-muted-foreground/60">
+                                {t.sidebar.no_tags}
+                            </div>
+                        ) : (
+                            <div className="space-y-px">
+                                {tagCounts.map(({ tag, count }) => (
+                                    <NavItem
+                                        key={tag}
+                                        icon={Tag}
+                                        label={tag}
+                                        count={count}
+                                        active={view === 'list' && selectedTag === tag}
+                                        onClick={() => {
+                                            setSelectedTag((prev) => (prev === tag ? null : tag));
+                                            setView('list');
+                                            setSelectedId(null);
+                                        }}
+                                    />
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 </div>
 
                 <div className="px-2.5 py-2 border-t border-border space-y-px">
+                    <UpdateTriggerButton variant="sidebar" className="mb-1" />
+                    <NavItem
+                        icon={Share2}
+                        label={t.sidebar.handover_export}
+                        active={view === 'handover'}
+                        onClick={() => openHandover([])}
+                    />
                     <NavItem
                         icon={SettingsIcon}
                         label={t.sidebar.settings}
@@ -529,7 +742,6 @@ export default function Dashboard() {
                                 selectedCategory &&
                                 (() => {
                                     const cat = CATEGORIES.find((c) => c.id === selectedCategory);
-                                    // @ts-ignore
                                     return cat ? t.create[cat.labelKey] : '';
                                 })()}
                             {view === 'favorites' && t.dashboard.header_favorites}
@@ -537,10 +749,29 @@ export default function Dashboard() {
                             {view === 'create' && t.dashboard.header_new}
                             {view === 'detail' && t.dashboard.header_detail}
                             {view === 'settings' && t.dashboard.header_settings}
+                            {view === 'handover' && t.sidebar.handover_export}
                         </h1>
                     </div>
 
                     <div className="flex items-center gap-2 relative z-10">
+                        {(view === 'list' || view === 'favorites') && currentList.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={toggleSelectMode}
+                                className={cn(
+                                    'h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md text-[12px] transition-colors',
+                                    selectMode
+                                        ? 'bg-brand-soft text-brand font-medium'
+                                        : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+                                )}
+                                title={
+                                    selectMode ? t.dashboard.cancel_select : t.dashboard.select_mode
+                                }
+                            >
+                                <CheckSquare className="h-3.5 w-3.5" />
+                                {selectMode ? t.dashboard.cancel_select : t.dashboard.select_mode}
+                            </button>
+                        )}
                         {(view === 'list' || view === 'favorites') && (
                             <button
                                 type="button"
@@ -580,13 +811,31 @@ export default function Dashboard() {
                             size="sm"
                             className="h-8 px-3 text-[12.5px]"
                             onClick={() => setView('create')}
-                            disabled={view === 'create' || view === 'trash'}
+                            disabled={view === 'create' || view === 'trash' || view === 'handover'}
                             title="⌘N"
                         >
                             <Plus className="mr-1 h-3.5 w-3.5" /> {t.dashboard.button_new}
                         </Button>
                     </div>
                 </header>
+
+                {view === 'list' && selectedTag && (
+                    <div className="flex items-center gap-2 px-5 py-1.5 border-b border-border/60 bg-muted/30 shrink-0">
+                        <span className="inline-flex items-center gap-1 rounded bg-brand-soft px-2 py-0.5 text-[11.5px] font-medium text-brand">
+                            <Tag className="h-3 w-3 shrink-0" />
+                            {t.dashboard.filter_tag_prefix.replace('{tag}', selectedTag)}
+                            <button
+                                type="button"
+                                onClick={() => setSelectedTag(null)}
+                                className="ml-0.5 rounded p-0.5 text-brand/70 transition-colors hover:bg-brand/10 hover:text-brand"
+                                title={t.dashboard.clear_filters}
+                                aria-label={t.dashboard.clear_filters}
+                            >
+                                <X className="h-3 w-3" />
+                            </button>
+                        </span>
+                    </div>
+                )}
 
                 {loadError && (
                     <div className="flex items-center justify-between gap-3 px-5 py-2 border-b border-destructive/25 bg-destructive/8 shrink-0">
@@ -627,20 +876,43 @@ export default function Dashboard() {
                                         const av = avatarFor(entry.title);
                                         const stop = (e: React.MouseEvent) => e.stopPropagation();
                                         const isHighlighted = flatIdx === highlightedIndex;
+                                        const isSelected = selectedIds.has(entry.id);
+                                        const subtitle = formatOpsSubtitle(entry);
+                                        const tags = normalizeTags(entry.tags ?? []);
+                                        const visibleTags = tags.slice(0, 3);
+                                        const overflowTags = tags.length - visibleTags.length;
+                                        const cliCommand = buildSafeCliCommand(entry);
                                         return (
                                             <div
                                                 className={cn(
                                                     'group flex items-center px-4 h-12 cursor-pointer transition-colors border-b border-border/50',
-                                                    isHighlighted
-                                                        ? 'bg-accent'
-                                                        : 'hover:bg-muted/60'
+                                                    selectMode && isSelected
+                                                        ? 'bg-brand-soft/50'
+                                                        : isHighlighted
+                                                          ? 'bg-accent'
+                                                          : 'hover:bg-muted/60'
                                                 )}
                                                 onMouseEnter={() => setHighlightedIndex(flatIdx)}
                                                 onClick={() => {
-                                                    setSelectedId(entry.id);
-                                                    setView('detail');
+                                                    if (selectMode) {
+                                                        toggleSelectId(entry.id);
+                                                    } else {
+                                                        setSelectedId(entry.id);
+                                                        setView('detail');
+                                                    }
                                                 }}
                                             >
+                                                {selectMode && (
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isSelected}
+                                                        onChange={() => toggleSelectId(entry.id)}
+                                                        onClick={stop}
+                                                        onMouseDown={stop}
+                                                        className="mr-2.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-brand"
+                                                        aria-label={entry.title}
+                                                    />
+                                                )}
                                                 <div
                                                     className="h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-[12px] font-semibold mr-3"
                                                     style={av.style}
@@ -648,77 +920,114 @@ export default function Dashboard() {
                                                     {av.letter}
                                                 </div>
 
-                                                <div className="flex-1 min-w-0 flex items-baseline gap-2">
-                                                    <span className="text-[13.5px] font-medium text-foreground truncate">
+                                                <div className="flex-1 min-w-0 flex items-center gap-2">
+                                                    <span className="text-[13.5px] font-medium text-foreground truncate shrink-0 max-w-[45%]">
                                                         {entry.title}
                                                     </span>
                                                     {entry.is_favorite && (
-                                                        <Star className="h-3 w-3 text-brand fill-brand shrink-0 self-center" />
+                                                        <Star className="h-3 w-3 text-brand fill-brand shrink-0" />
                                                     )}
-                                                    <span className="text-[12.5px] text-muted-foreground truncate flex-1">
-                                                        {entry.username || entry.url || ''}
+                                                    <span className="text-[12.5px] text-muted-foreground truncate min-w-0 flex-1">
+                                                        {subtitle}
                                                     </span>
+                                                    {visibleTags.length > 0 && (
+                                                        <span className="hidden sm:flex items-center gap-1 shrink-0">
+                                                            {visibleTags.map((tag) => (
+                                                                <span
+                                                                    key={tag}
+                                                                    className="text-[10.5px] px-1.5 py-0.5 rounded bg-accent/80 text-muted-foreground max-w-[96px] truncate"
+                                                                    title={tag}
+                                                                >
+                                                                    {tag}
+                                                                </span>
+                                                            ))}
+                                                            {overflowTags > 0 && (
+                                                                <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-accent/80 text-muted-foreground">
+                                                                    +{overflowTags}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    )}
                                                 </div>
 
-                                                <div
-                                                    className="flex items-center gap-0 shrink-0 ml-2"
-                                                    onMouseDown={stop}
-                                                    onPointerDown={stop}
-                                                >
-                                                    {entry.username && (
+                                                {!selectMode && (
+                                                    <div
+                                                        className="flex items-center gap-0 shrink-0 ml-2"
+                                                        onMouseDown={stop}
+                                                        onPointerDown={stop}
+                                                    >
+                                                        {cliCommand && (
+                                                            <button
+                                                                type="button"
+                                                                className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                                onClick={(e) =>
+                                                                    handleCopyCli(e, cliCommand)
+                                                                }
+                                                                title={t.dashboard.copy_cli}
+                                                            >
+                                                                <Terminal className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                        {entry.username && (
+                                                            <button
+                                                                type="button"
+                                                                className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                                onClick={(e) =>
+                                                                    handleCopyUsername(
+                                                                        e,
+                                                                        entry.username!
+                                                                    )
+                                                                }
+                                                                title={
+                                                                    t.dashboard?.copy_username ||
+                                                                    'Copy Username'
+                                                                }
+                                                            >
+                                                                <User className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
                                                         <button
                                                             type="button"
                                                             className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
                                                             onClick={(e) =>
-                                                                handleCopyUsername(
-                                                                    e,
-                                                                    entry.username!
-                                                                )
+                                                                handleCopyPassword(e, entry.id)
                                                             }
                                                             title={
-                                                                t.dashboard?.copy_username ||
-                                                                'Copy Username'
+                                                                t.dashboard?.copy_password ||
+                                                                'Copy Password'
                                                             }
                                                         >
-                                                            <User className="h-3.5 w-3.5" />
+                                                            <Key className="h-3.5 w-3.5" />
                                                         </button>
-                                                    )}
-                                                    <button
-                                                        type="button"
-                                                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                        onClick={(e) =>
-                                                            handleCopyPassword(e, entry.id)
-                                                        }
-                                                        title={
-                                                            t.dashboard?.copy_password ||
-                                                            'Copy Password'
-                                                        }
-                                                    >
-                                                        <Key className="h-3.5 w-3.5" />
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
-                                                        onClick={(e) => handleCopyTOTP(e, entry.id)}
-                                                        title={t.dashboard?.copy_totp || 'Copy 2FA'}
-                                                    >
-                                                        <Smartphone className="h-3.5 w-3.5" />
-                                                    </button>
-                                                    {entry.url && (
                                                         <button
                                                             type="button"
                                                             className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
                                                             onClick={(e) =>
-                                                                handleCopyURL(e, entry.url!)
+                                                                handleCopyTOTP(e, entry.id)
                                                             }
                                                             title={
-                                                                t.dashboard?.copy_url || 'Copy URL'
+                                                                t.dashboard?.copy_totp || 'Copy 2FA'
                                                             }
                                                         >
-                                                            <Copy className="h-3.5 w-3.5" />
+                                                            <Smartphone className="h-3.5 w-3.5" />
                                                         </button>
-                                                    )}
-                                                </div>
+                                                        {entry.url && (
+                                                            <button
+                                                                type="button"
+                                                                className="h-7 w-7 rounded-md inline-flex items-center justify-center text-muted-foreground/50 group-hover:text-muted-foreground hover:!text-foreground hover:bg-background transition-colors"
+                                                                onClick={(e) =>
+                                                                    handleCopyURL(e, entry.url!)
+                                                                }
+                                                                title={
+                                                                    t.dashboard?.copy_url ||
+                                                                    'Copy URL'
+                                                                }
+                                                            >
+                                                                <Copy className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                         );
                                     };
@@ -809,6 +1118,7 @@ export default function Dashboard() {
                                         triggerRefresh();
                                         setView('list');
                                     }}
+                                    existingTags={allTags}
                                 />
                             </motion.div>
                         )}
@@ -834,6 +1144,7 @@ export default function Dashboard() {
                                         setSelectedId(null);
                                         setView('list');
                                     }}
+                                    existingTags={allTags}
                                 />
                             </motion.div>
                         )}
@@ -847,11 +1158,171 @@ export default function Dashboard() {
                                 transition={{ duration: 0.12 }}
                                 className="px-6 py-6"
                             >
-                                <Settings />
+                                <Settings onOpenHandover={() => openHandover([])} />
+                            </motion.div>
+                        )}
+
+                        {view === 'handover' && (
+                            <motion.div
+                                key="handover"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                transition={{ duration: 0.12 }}
+                                className="max-w-2xl mx-auto px-6 py-5 h-full min-h-[520px]"
+                            >
+                                <HandoverExport
+                                    entries={allEntries}
+                                    initialSelectedIds={handoverInitialIds}
+                                    onClose={() => {
+                                        setHandoverInitialIds([]);
+                                        setView('list');
+                                    }}
+                                />
                             </motion.div>
                         )}
                     </AnimatePresence>
                 </div>
+
+                {showBatchToolbar && (
+                    <div className="shrink-0 border-t border-border bg-card/95 backdrop-blur px-5 py-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[12px] font-medium tabular-nums text-foreground mr-1">
+                                {t.dashboard.selected_count.replace(
+                                    '{count}',
+                                    String(selectedIds.size)
+                                )}
+                            </span>
+                            <button
+                                type="button"
+                                className="text-[11.5px] text-muted-foreground hover:text-foreground transition-colors"
+                                onClick={() =>
+                                    setSelectedIds(new Set(currentList.map((entry) => entry.id)))
+                                }
+                                disabled={currentList.length === 0}
+                            >
+                                {t.dashboard.select_all}
+                            </button>
+                            <button
+                                type="button"
+                                className="text-[11.5px] text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40"
+                                onClick={() => setSelectedIds(new Set())}
+                                disabled={selectedIds.size === 0}
+                            >
+                                {t.dashboard.deselect_all}
+                            </button>
+                            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                                {(
+                                    [
+                                        ['add_tag', t.dashboard.batch_add_tag],
+                                        ['remove_tag', t.dashboard.batch_remove_tag],
+                                        ['category', t.dashboard.batch_category],
+                                    ] as const
+                                ).map(([panel, label]) => (
+                                    <Button
+                                        key={panel}
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        className={cn(
+                                            'h-7 px-2.5 text-[11.5px]',
+                                            batchPanel === panel &&
+                                                'border-brand/30 bg-brand-soft text-brand'
+                                        )}
+                                        disabled={selectedIds.size === 0 || batchBusy}
+                                        onClick={() => openBatchPanel(panel)}
+                                    >
+                                        {label}
+                                    </Button>
+                                ))}
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2.5 text-[11.5px]"
+                                    disabled={selectedIds.size === 0 || batchBusy}
+                                    onClick={() => openHandover(Array.from(selectedIds))}
+                                >
+                                    <Share2 className="mr-1 h-3 w-3" />
+                                    {t.dashboard.batch_export}
+                                </Button>
+                            </div>
+                        </div>
+
+                        {batchPanel !== 'none' && (
+                            <div className="flex items-center gap-2">
+                                {batchPanel === 'add_tag' && (
+                                    <>
+                                        <Input
+                                            list="batch-tag-suggestions"
+                                            value={batchTagInput}
+                                            onChange={(e) => setBatchTagInput(e.target.value)}
+                                            placeholder={t.dashboard.batch_tag_placeholder}
+                                            className="h-7 w-44 text-[12px]"
+                                        />
+                                        <datalist id="batch-tag-suggestions">
+                                            {allTags.map((tag) => (
+                                                <option key={tag} value={tag} />
+                                            ))}
+                                        </datalist>
+                                    </>
+                                )}
+                                {batchPanel === 'remove_tag' && (
+                                    <select
+                                        className="bg-transparent border border-border rounded-md px-2 h-7 text-[12px] outline-none focus:ring-1.5 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+                                        value={batchTagInput}
+                                        onChange={(e) => setBatchTagInput(e.target.value)}
+                                        aria-label={t.dashboard.batch_remove_tag}
+                                    >
+                                        {selectedEntryTags.length === 0 && (
+                                            <option value="">—</option>
+                                        )}
+                                        {selectedEntryTags.map((tag) => (
+                                            <option key={tag} value={tag}>
+                                                {tag}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                                {batchPanel === 'category' && (
+                                    <select
+                                        className="bg-transparent border border-border rounded-md px-2 h-7 text-[12px] outline-none focus:ring-1.5 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+                                        value={batchCategory}
+                                        onChange={(e) => setBatchCategory(e.target.value)}
+                                        aria-label={t.dashboard.batch_category}
+                                    >
+                                        {CATEGORIES.map((cat) => (
+                                            <option key={cat.id} value={cat.id}>
+                                                {t.create[cat.labelKey]}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    className="h-7 px-3 text-[11.5px]"
+                                    disabled={selectedIds.size === 0 || batchBusy || !batchValue}
+                                    onClick={() => void handleBatchApply()}
+                                >
+                                    {batchBusy ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                        t.dashboard.batch_apply
+                                    )}
+                                </Button>
+                                <button
+                                    type="button"
+                                    className="h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                                    onClick={() => setBatchPanel('none')}
+                                    aria-label={t.common.close}
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

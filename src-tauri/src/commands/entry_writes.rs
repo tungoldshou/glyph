@@ -21,6 +21,12 @@ pub struct NewEntryRow {
     pub url: Option<String>,
     pub category: Option<String>,
     pub is_favorite: bool,
+    pub tags: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<String>,
+    pub db_engine: Option<String>,
+    pub db_name: Option<String>,
+    pub encrypted_ssh_key: Option<String>,
 }
 
 /// Insert one entry, always stamping `created_at`/`updated_at` as RFC3339.
@@ -35,8 +41,8 @@ where
 
     sqlx::query(
         r#"
-        INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO entries (id, vault_id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, is_favorite, tags, host, port, db_engine, db_name, encrypted_ssh_key, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&entry.id)
@@ -49,6 +55,12 @@ where
     .bind(&entry.url)
     .bind(&entry.category)
     .bind(entry.is_favorite)
+    .bind(&entry.tags)
+    .bind(&entry.host)
+    .bind(&entry.port)
+    .bind(&entry.db_engine)
+    .bind(&entry.db_name)
+    .bind(&entry.encrypted_ssh_key)
     .bind(&now)
     .bind(&now)
     .execute(executor)

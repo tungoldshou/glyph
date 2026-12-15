@@ -28,8 +28,8 @@ if pgrep -xq "$APP_NAME"; then
 fi
 
 # Build
-info "Running 'npm run tauri build' (first run can take several minutes)"
-npm run tauri build
+info "Running 'npm run tauri build -- --bundles app' (first run can take several minutes)"
+npm run tauri build -- --bundles app
 
 # Sanity check
 [[ -d "$BUNDLE_OUT" ]] || fail "Build finished but $BUNDLE_OUT not found"

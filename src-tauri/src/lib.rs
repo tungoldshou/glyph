@@ -10,6 +10,7 @@ pub mod encryption;
 #[cfg(test)]
 mod encryption_tests;
 pub mod errors;
+pub mod handover;
 pub mod rekey;
 pub mod state;
 use database::DbState;
@@ -22,6 +23,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
         .manage(DbState::new())
         .setup(|app| {
@@ -67,8 +70,12 @@ pub fn run() {
             backup::open_backup_dir,
             commands::preview_import_csv,
             commands::import_csv,
+            commands::batch_update_entries,
             rekey::needs_rekey_migration,
             rekey::migrate_to_v2_keys,
+            handover::export_handover,
+            handover::preview_import_handover,
+            handover::import_handover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

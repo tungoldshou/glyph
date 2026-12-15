@@ -22,7 +22,7 @@ pub async fn reencrypt_vault(
     new_key: &EncryptionKey,
 ) -> Result<(), String> {
     let rows = sqlx::query(
-        "SELECT id, title, username, url, category, encrypted_password, encrypted_notes, encrypted_totp_secret FROM entries",
+        "SELECT id, title, username, url, category, encrypted_password, encrypted_notes, encrypted_totp_secret, tags, host, port, db_engine, db_name, encrypted_ssh_key FROM entries",
     )
     .fetch_all(pool)
     .await
@@ -37,6 +37,12 @@ pub async fn reencrypt_vault(
         String,         // encrypted_password
         Option<String>, // encrypted_notes
         Option<String>, // encrypted_totp_secret
+        Option<String>, // tags
+        Option<String>, // host
+        Option<String>, // port
+        Option<String>, // db_engine
+        Option<String>, // db_name
+        Option<String>, // encrypted_ssh_key
     );
     let mut updates: Vec<RekeyUpdate> = Vec::with_capacity(rows.len());
 
@@ -50,6 +56,12 @@ pub async fn reencrypt_vault(
         let username_aad = encryption::entry_aad(&id, "username");
         let url_aad = encryption::entry_aad(&id, "url");
         let category_aad = encryption::entry_aad(&id, "category");
+        let tags_aad = encryption::entry_aad(&id, "tags");
+        let host_aad = encryption::entry_aad(&id, "host");
+        let port_aad = encryption::entry_aad(&id, "port");
+        let db_engine_aad = encryption::entry_aad(&id, "db_engine");
+        let db_name_aad = encryption::entry_aad(&id, "db_name");
+        let ssh_key_aad = encryption::entry_aad(&id, "ssh_key");
 
         let pwd_enc: String = row.get("encrypted_password");
         let pwd_dec = Zeroizing::new(
@@ -124,6 +136,62 @@ pub async fn reencrypt_vault(
                     );
                     "CryptoError".to_string()
                 })?;
+        let tags_clear = encryption::maybe_decrypt(row.get("tags"), old_key.as_bytes(), &tags_aad)
+            .map_err(|e| {
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt tags for entry {}: {}",
+                    id, e
+                );
+                "CryptoError".to_string()
+            })?;
+        let host_clear = encryption::maybe_decrypt(row.get("host"), old_key.as_bytes(), &host_aad)
+            .map_err(|e| {
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt host for entry {}: {}",
+                    id, e
+                );
+                "CryptoError".to_string()
+            })?;
+        let port_clear = encryption::maybe_decrypt(row.get("port"), old_key.as_bytes(), &port_aad)
+            .map_err(|e| {
+                eprintln!(
+                    "[glyph::crypto][rekey] decrypt port for entry {}: {}",
+                    id, e
+                );
+                "CryptoError".to_string()
+            })?;
+        let db_engine_clear =
+            encryption::maybe_decrypt(row.get("db_engine"), old_key.as_bytes(), &db_engine_aad)
+                .map_err(|e| {
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt db_engine for entry {}: {}",
+                        id, e
+                    );
+                    "CryptoError".to_string()
+                })?;
+        let db_name_clear =
+            encryption::maybe_decrypt(row.get("db_name"), old_key.as_bytes(), &db_name_aad)
+                .map_err(|e| {
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt db_name for entry {}: {}",
+                        id, e
+                    );
+                    "CryptoError".to_string()
+                })?;
+
+        let ssh_key_enc: Option<String> = row.get("encrypted_ssh_key");
+        let ssh_key_clear = match ssh_key_enc {
+            Some(enc) => Some(Zeroizing::new(
+                encryption::decrypt_aad(&enc, old_key.as_bytes(), &ssh_key_aad).map_err(|e| {
+                    eprintln!(
+                        "[glyph::crypto][rekey] decrypt ssh key for entry {}: {}",
+                        id, e
+                    );
+                    "CryptoError".to_string()
+                })?,
+            )),
+            None => None,
+        };
 
         let new_pwd_enc = encryption::encrypt_aad(&pwd_dec, new_key.as_bytes(), &pwd_aad)?;
         let new_notes_enc = match notes_dec {
@@ -148,6 +216,21 @@ pub async fn reencrypt_vault(
         let new_url = encryption::maybe_encrypt(&url_clear, new_key.as_bytes(), &url_aad)?;
         let new_category =
             encryption::maybe_encrypt(&category_clear, new_key.as_bytes(), &category_aad)?;
+        let new_tags = encryption::maybe_encrypt(&tags_clear, new_key.as_bytes(), &tags_aad)?;
+        let new_host = encryption::maybe_encrypt(&host_clear, new_key.as_bytes(), &host_aad)?;
+        let new_port = encryption::maybe_encrypt(&port_clear, new_key.as_bytes(), &port_aad)?;
+        let new_db_engine =
+            encryption::maybe_encrypt(&db_engine_clear, new_key.as_bytes(), &db_engine_aad)?;
+        let new_db_name =
+            encryption::maybe_encrypt(&db_name_clear, new_key.as_bytes(), &db_name_aad)?;
+        let new_ssh_key = match ssh_key_clear {
+            Some(dec) => Some(encryption::encrypt_aad(
+                &dec,
+                new_key.as_bytes(),
+                &ssh_key_aad,
+            )?),
+            None => None,
+        };
 
         updates.push((
             id,
@@ -158,6 +241,12 @@ pub async fn reencrypt_vault(
             new_pwd_enc,
             new_notes_enc,
             new_totp_enc,
+            new_tags,
+            new_host,
+            new_port,
+            new_db_engine,
+            new_db_name,
+            new_ssh_key,
         ));
     }
 
@@ -176,8 +265,24 @@ pub async fn reencrypt_vault(
     // differently from `Utc::now().to_rfc3339()`.
     let now = chrono::Utc::now().to_rfc3339();
 
-    for (id, title, username, url, category, pwd, notes, totp) in updates {
-        sqlx::query("UPDATE entries SET title = ?, username = ?, url = ?, category = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, updated_at = ? WHERE id = ?")
+    for (
+        id,
+        title,
+        username,
+        url,
+        category,
+        pwd,
+        notes,
+        totp,
+        tags,
+        host,
+        port,
+        db_engine,
+        db_name,
+        ssh_key,
+    ) in updates
+    {
+        sqlx::query("UPDATE entries SET title = ?, username = ?, url = ?, category = ?, encrypted_password = ?, encrypted_notes = ?, encrypted_totp_secret = ?, tags = ?, host = ?, port = ?, db_engine = ?, db_name = ?, encrypted_ssh_key = ?, updated_at = ? WHERE id = ?")
             .bind(title)
             .bind(username)
             .bind(url)
@@ -185,6 +290,12 @@ pub async fn reencrypt_vault(
             .bind(pwd)
             .bind(notes)
             .bind(totp)
+            .bind(tags)
+            .bind(host)
+            .bind(port)
+            .bind(db_engine)
+            .bind(db_name)
+            .bind(ssh_key)
             .bind(&now)
             .bind(id)
             .execute(&mut *tx)

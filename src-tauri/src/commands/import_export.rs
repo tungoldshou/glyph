@@ -1,5 +1,6 @@
 //! CSV import/export commands.
 
+use super::{decode_tags, encode_tags, normalize_tags};
 use crate::database::DbState;
 use crate::encryption;
 use crate::state::AppState;
@@ -32,7 +33,7 @@ pub async fn export_entries(
     let pool = db.get()?;
 
     let rows = sqlx::query(
-        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category FROM entries WHERE deleted_at IS NULL"
+        "SELECT id, title, username, encrypted_password, encrypted_notes, encrypted_totp_secret, url, category, tags, host, port, db_engine, db_name, encrypted_ssh_key FROM entries WHERE deleted_at IS NULL"
     )
     .fetch_all(&pool)
     .await
@@ -42,7 +43,19 @@ pub async fn export_entries(
 
     // Write header
     wtr.write_record([
-        "title", "username", "password", "notes", "totp", "url", "category",
+        "title",
+        "username",
+        "password",
+        "notes",
+        "totp",
+        "url",
+        "category",
+        "tags",
+        "host",
+        "port",
+        "db_engine",
+        "db_name",
+        "ssh_private_key",
     ])
     .map_err(crate::errors::redact_db)?;
 
@@ -52,9 +65,15 @@ pub async fn export_entries(
         let username_raw: Option<String> = row.get("username");
         let url_raw: Option<String> = row.get("url");
         let category_raw: Option<String> = row.get("category");
+        let tags_raw: Option<String> = row.get("tags");
+        let host_raw: Option<String> = row.get("host");
+        let port_raw: Option<String> = row.get("port");
+        let db_engine_raw: Option<String> = row.get("db_engine");
+        let db_name_raw: Option<String> = row.get("db_name");
         let encrypted_password: String = row.get("encrypted_password");
         let encrypted_notes: Option<String> = row.get("encrypted_notes");
         let encrypted_totp_secret: Option<String> = row.get("encrypted_totp_secret");
+        let encrypted_ssh_key: Option<String> = row.get("encrypted_ssh_key");
 
         let title = encryption::decrypt_required(
             &title_raw,
@@ -91,6 +110,38 @@ pub async fn export_entries(
             }
             None => "".to_string(),
         };
+        let tags_plain = encryption::maybe_decrypt(
+            tags_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "tags"),
+        )?;
+        let tags = decode_tags(tags_plain).join("; ");
+        let host = encryption::maybe_decrypt(
+            host_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "host"),
+        )?;
+        let port = encryption::maybe_decrypt(
+            port_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "port"),
+        )?;
+        let db_engine = encryption::maybe_decrypt(
+            db_engine_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "db_engine"),
+        )?;
+        let db_name = encryption::maybe_decrypt(
+            db_name_raw,
+            key.as_bytes(),
+            &encryption::entry_aad(&id, "db_name"),
+        )?;
+        let ssh_private_key = match encrypted_ssh_key {
+            Some(k) => {
+                encryption::decrypt_aad(&k, key.as_bytes(), &encryption::entry_aad(&id, "ssh_key"))?
+            }
+            None => "".to_string(),
+        };
 
         wtr.write_record(&[
             title,
@@ -100,6 +151,12 @@ pub async fn export_entries(
             totp,
             url.unwrap_or_default(),
             category.unwrap_or_default(),
+            tags,
+            host.unwrap_or_default(),
+            port.unwrap_or_default(),
+            db_engine.unwrap_or_default(),
+            db_name.unwrap_or_default(),
+            ssh_private_key,
         ])
         .map_err(crate::errors::redact_db)?;
     }
@@ -139,6 +196,114 @@ fn opt_string(s: &str) -> Option<String> {
         None
     } else {
         Some(s.to_string())
+    }
+}
+
+/// Column index mapping resolved from the CSV header row. Falls back to the
+/// historical positional layout (0..=6) when standard headers are absent.
+#[derive(Clone, Copy)]
+struct ColumnMap {
+    positional: bool,
+    title: Option<usize>,
+    username: Option<usize>,
+    password: Option<usize>,
+    notes: Option<usize>,
+    totp: Option<usize>,
+    url: Option<usize>,
+    category: Option<usize>,
+    tags: Option<usize>,
+    host: Option<usize>,
+    port: Option<usize>,
+    db_engine: Option<usize>,
+    db_name: Option<usize>,
+    ssh_private_key: Option<usize>,
+}
+
+impl ColumnMap {
+    fn positional() -> Self {
+        Self {
+            positional: true,
+            title: Some(0),
+            username: Some(1),
+            password: Some(2),
+            notes: Some(3),
+            totp: Some(4),
+            url: Some(5),
+            category: Some(6),
+            tags: None,
+            host: None,
+            port: None,
+            db_engine: None,
+            db_name: None,
+            ssh_private_key: None,
+        }
+    }
+
+    fn from_headers(headers: &csv::StringRecord) -> Self {
+        let mut map = Self {
+            positional: false,
+            title: None,
+            username: None,
+            password: None,
+            notes: None,
+            totp: None,
+            url: None,
+            category: None,
+            tags: None,
+            host: None,
+            port: None,
+            db_engine: None,
+            db_name: None,
+            ssh_private_key: None,
+        };
+        for (idx, header) in headers.iter().enumerate() {
+            let normalized = header.trim().to_ascii_lowercase();
+            let slot = match normalized.as_str() {
+                "title" => &mut map.title,
+                "username" => &mut map.username,
+                "password" => &mut map.password,
+                "notes" => &mut map.notes,
+                "totp" => &mut map.totp,
+                "url" => &mut map.url,
+                "category" => &mut map.category,
+                "tags" => &mut map.tags,
+                "host" => &mut map.host,
+                "port" => &mut map.port,
+                "db_engine" => &mut map.db_engine,
+                "db_name" => &mut map.db_name,
+                "ssh_private_key" => &mut map.ssh_private_key,
+                _ => continue,
+            };
+            if slot.is_none() {
+                *slot = Some(idx);
+            }
+        }
+        if map.title.is_some() && map.password.is_some() {
+            map
+        } else {
+            Self::positional()
+        }
+    }
+}
+
+fn column_map_for<R: std::io::Read>(rdr: &mut csv::Reader<R>) -> ColumnMap {
+    match rdr.headers() {
+        Ok(headers) => ColumnMap::from_headers(headers),
+        Err(_) => ColumnMap::positional(),
+    }
+}
+
+fn column_value(record: &csv::StringRecord, index: Option<usize>) -> Option<&str> {
+    index.and_then(|idx| record.get(idx))
+}
+
+fn parse_tags(raw: Option<&str>) -> Vec<String> {
+    match raw {
+        Some(s) if !s.trim().is_empty() => {
+            let parts: Vec<String> = s.split([';', ',']).map(|part| part.to_string()).collect();
+            normalize_tags(&parts)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -201,18 +366,26 @@ pub struct ImportResult {
 /// `(title, username)` alone made collisions routine — two `GitHub` rows for the
 /// same handle but different sites, or a rotated password on the same account,
 /// were silently swallowed and only surfaced as an anonymous counter.
-type EntryIdentity = (String, Option<String>, Option<String>, Option<String>);
+type EntryIdentity = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 fn identity(
     title: &str,
     username: &Option<String>,
     url: &Option<String>,
+    host: &Option<String>,
     password: &Option<String>,
 ) -> EntryIdentity {
     (
         title.to_string(),
         username.clone(),
         url.clone(),
+        host.clone(),
         password.clone(),
     )
 }
@@ -250,6 +423,7 @@ pub async fn import_csv(
 
 fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
+    let columns = column_map_for(&mut rdr);
     let mut valid = Vec::new();
     let mut errors = Vec::new();
 
@@ -264,7 +438,7 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
                 continue;
             }
             Ok(record) => {
-                if record.len() < 3 {
+                if columns.positional && record.len() < 3 {
                     errors.push(ImportPreviewError {
                         row: row_num,
                         message: format!(
@@ -274,7 +448,10 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
                     });
                     continue;
                 }
-                let title = record.get(0).unwrap_or("").trim().to_string();
+                let title = column_value(&record, columns.title)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 if title.is_empty() {
                     errors.push(ImportPreviewError {
                         row: row_num,
@@ -282,7 +459,7 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
                     });
                     continue;
                 }
-                let password = record.get(2).unwrap_or("");
+                let password = column_value(&record, columns.password).unwrap_or("");
                 if password.is_empty() {
                     errors.push(ImportPreviewError {
                         row: row_num,
@@ -292,10 +469,12 @@ fn parse_preview(csv_data: &str) -> Result<ImportPreview, String> {
                 }
                 valid.push(ImportPreviewItem {
                     title,
-                    username: record.get(1).and_then(opt_string),
-                    url: record.get(5).and_then(opt_string),
-                    category: record.get(6).and_then(opt_string),
-                    has_totp: record.get(4).map(|s| !s.is_empty()).unwrap_or(false),
+                    username: column_value(&record, columns.username).and_then(opt_string),
+                    url: column_value(&record, columns.url).and_then(opt_string),
+                    category: column_value(&record, columns.category).and_then(opt_string),
+                    has_totp: column_value(&record, columns.totp)
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false),
                 });
             }
         }
@@ -333,10 +512,11 @@ pub async fn import_csv_into(
     // Identity for duplicate detection, taken after decryption. Metadata columns
     // may still hold legacy plaintext, so decrypt through the tolerant helpers
     // rather than assuming ciphertext.
-    let existing = sqlx::query("SELECT id, title, username, url, encrypted_password FROM entries")
-        .fetch_all(pool)
-        .await
-        .map_err(crate::errors::redact_db)?;
+    let existing =
+        sqlx::query("SELECT id, title, username, url, host, encrypted_password FROM entries")
+            .fetch_all(pool)
+            .await
+            .map_err(crate::errors::redact_db)?;
 
     let mut seen: std::collections::HashSet<EntryIdentity> =
         std::collections::HashSet::with_capacity(existing.len());
@@ -345,6 +525,7 @@ pub async fn import_csv_into(
         let title_raw: String = row.get("title");
         let username_raw: Option<String> = row.get("username");
         let url_raw: Option<String> = row.get("url");
+        let host_raw: Option<String> = row.get("host");
         let encrypted_password: String = row.get("encrypted_password");
 
         let title =
@@ -354,6 +535,8 @@ pub async fn import_csv_into(
             encryption::maybe_decrypt(username_raw, key, &encryption::entry_aad(&id, "username"))
                 .unwrap_or(None);
         let url = encryption::maybe_decrypt(url_raw, key, &encryption::entry_aad(&id, "url"))
+            .unwrap_or(None);
+        let host = encryption::maybe_decrypt(host_raw, key, &encryption::entry_aad(&id, "host"))
             .unwrap_or(None);
         // A password we cannot read cannot be compared, so it must not be used to
         // claim a match. `None` never equals the `Some(..)` an incoming row always
@@ -366,10 +549,11 @@ pub async fn import_csv_into(
         )
         .ok();
 
-        seen.insert(identity(&title, &username, &url, &password));
+        seen.insert(identity(&title, &username, &url, &host, &password));
     }
 
     let mut rdr = csv::Reader::from_reader(csv_data.as_bytes());
+    let columns = column_map_for(&mut rdr);
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
     let mut duplicates: u32 = 0;
@@ -390,15 +574,22 @@ pub async fn import_csv_into(
                 continue;
             }
         };
-        if record.len() < 3 {
+        if columns.positional && record.len() < 3 {
             skipped += 1;
-            let title = record.get(0).unwrap_or("").trim().to_string();
+            let title = column_value(&record, columns.title)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             push_rejected(&mut rejected, line, "malformed", &title, &None, &None);
             continue;
         }
-        let title = record.get(0).unwrap_or("").trim().to_string();
-        let username = record.get(1).and_then(opt_string);
-        let url = record.get(5).and_then(opt_string);
+        let title = column_value(&record, columns.title)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let username = column_value(&record, columns.username).and_then(opt_string);
+        let url = column_value(&record, columns.url).and_then(opt_string);
+        let host = column_value(&record, columns.host).and_then(opt_string);
         if title.is_empty() {
             skipped += 1;
             push_rejected(
@@ -411,7 +602,11 @@ pub async fn import_csv_into(
             );
             continue;
         }
-        let password_clear = Zeroizing::new(record.get(2).unwrap_or("").to_string());
+        let password_clear = Zeroizing::new(
+            column_value(&record, columns.password)
+                .unwrap_or("")
+                .to_string(),
+        );
         if password_clear.is_empty() {
             skipped += 1;
             push_rejected(
@@ -427,16 +622,33 @@ pub async fn import_csv_into(
 
         // Re-importing the same CSV must not double every entry; that was the
         // single most common way users ended up with a vault full of clones.
-        let incoming = identity(&title, &username, &url, &Some(password_clear.to_string()));
+        let incoming = identity(
+            &title,
+            &username,
+            &url,
+            &host,
+            &Some(password_clear.to_string()),
+        );
         if !seen.insert(incoming) {
             duplicates += 1;
             push_rejected(&mut rejected, line, "duplicate", &title, &username, &url);
             continue;
         }
 
-        let notes_clear = record.get(3).and_then(opt_string).map(Zeroizing::new);
-        let totp_secret_clear = record.get(4).and_then(opt_string).map(Zeroizing::new);
-        let category = record.get(6).and_then(opt_string);
+        let notes_clear = column_value(&record, columns.notes)
+            .and_then(opt_string)
+            .map(Zeroizing::new);
+        let totp_secret_clear = column_value(&record, columns.totp)
+            .and_then(opt_string)
+            .map(Zeroizing::new);
+        let category = column_value(&record, columns.category).and_then(opt_string);
+        let tags = parse_tags(column_value(&record, columns.tags));
+        let port = column_value(&record, columns.port).and_then(opt_string);
+        let db_engine = column_value(&record, columns.db_engine).and_then(opt_string);
+        let db_name = column_value(&record, columns.db_name).and_then(opt_string);
+        let ssh_private_key_clear = column_value(&record, columns.ssh_private_key)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| Zeroizing::new(s.to_string()));
 
         let id = uuid::Uuid::new_v4().to_string();
 
@@ -469,6 +681,25 @@ pub async fn import_csv_into(
         let enc_url = encryption::maybe_encrypt(&url, key, &encryption::entry_aad(&id, "url"))?;
         let enc_category =
             encryption::maybe_encrypt(&category, key, &encryption::entry_aad(&id, "category"))?;
+        let enc_tags = encryption::maybe_encrypt(
+            &encode_tags(&tags),
+            key,
+            &encryption::entry_aad(&id, "tags"),
+        )?;
+        let enc_host = encryption::maybe_encrypt(&host, key, &encryption::entry_aad(&id, "host"))?;
+        let enc_port = encryption::maybe_encrypt(&port, key, &encryption::entry_aad(&id, "port"))?;
+        let enc_db_engine =
+            encryption::maybe_encrypt(&db_engine, key, &encryption::entry_aad(&id, "db_engine"))?;
+        let enc_db_name =
+            encryption::maybe_encrypt(&db_name, key, &encryption::entry_aad(&id, "db_name"))?;
+        let encrypted_ssh_key = match &ssh_private_key_clear {
+            Some(k) => Some(encryption::encrypt_aad(
+                k.as_str(),
+                key,
+                &encryption::entry_aad(&id, "ssh_key"),
+            )?),
+            None => None,
+        };
 
         crate::commands::insert_entry_row(
             &mut *tx,
@@ -483,6 +714,12 @@ pub async fn import_csv_into(
                 url: enc_url,
                 category: enc_category,
                 is_favorite: false,
+                tags: enc_tags,
+                host: enc_host,
+                port: enc_port,
+                db_engine: enc_db_engine,
+                db_name: enc_db_name,
+                encrypted_ssh_key,
             },
         )
         .await?;

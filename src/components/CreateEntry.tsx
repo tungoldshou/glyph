@@ -2,21 +2,27 @@ import { useState, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ArrowLeft, Wand2, Save, Loader2 } from 'lucide-react';
+import { ArrowLeft, Wand2, Save, Loader2, ArrowBigUp } from 'lucide-react';
 import { useAppStore } from '../store';
 import { translations } from '@/lib/i18n';
 import PasswordGenerator from './PasswordGenerator';
 import { checkPasswordStrength } from '@/lib/password';
 import { useCapsLock } from '@/hooks/useCapsLock';
-import { ArrowBigUp } from 'lucide-react';
 import CategorySelector from './CategorySelector';
+import { TagInput } from './TagInput';
 import { cn } from '@/lib/utils';
+import { DB_ENGINES, defaultPortForCategory } from '@/lib/ops';
 import { createPortal } from 'react-dom';
 
 interface CreateEntryProps {
     onBack: () => void;
     onSuccess: () => void;
+    existingTags?: string[];
 }
+
+const DB_DEFAULT_PORTS: string[] = DB_ENGINES.map((engine) => engine.defaultPort).filter(
+    (port) => port.length > 0
+);
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
     return (
@@ -24,9 +30,7 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">
                 {title}
             </h3>
-            <div className="border border-border rounded-lg bg-panel overflow-hidden">
-                {children}
-            </div>
+            <div className="border border-border rounded-lg bg-panel">{children}</div>
         </div>
     );
 }
@@ -34,15 +38,27 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
 function Field({
     label,
     required,
+    align = 'center',
     children,
 }: {
     label: string;
     required?: boolean;
+    align?: 'center' | 'start';
     children: React.ReactNode;
 }) {
     return (
-        <div className="flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
-            <div className="w-20 shrink-0 text-[12px] text-muted-foreground">
+        <div
+            className={cn(
+                'flex gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]',
+                align === 'start' ? 'items-start' : 'items-center'
+            )}
+        >
+            <div
+                className={cn(
+                    'w-20 shrink-0 text-[12px] text-muted-foreground',
+                    align === 'start' && 'pt-1'
+                )}
+            >
                 {label}
                 {required && <span className="text-destructive ml-0.5">*</span>}
             </div>
@@ -51,7 +67,7 @@ function Field({
     );
 }
 
-export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
+export default function CreateEntry({ onBack, onSuccess, existingTags }: CreateEntryProps) {
     const [title, setTitle] = useState('');
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
@@ -59,6 +75,12 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
     const [notes, setNotes] = useState('');
     const [category, setCategory] = useState('login');
     const [totpSecret, setTotpSecret] = useState('');
+    const [tags, setTags] = useState<string[]>([]);
+    const [host, setHost] = useState('');
+    const [port, setPort] = useState('');
+    const [dbEngine, setDbEngine] = useState('mysql');
+    const [dbName, setDbName] = useState('');
+    const [sshPrivateKey, setSshPrivateKey] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [showGenerator, setShowGenerator] = useState(false);
@@ -77,6 +99,42 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
     const t = translations[language];
     const capsLock = useCapsLock();
 
+    const handleCategoryChange = (next: string) => {
+        setCategory(next);
+        if (next === category) return;
+
+        if (next === 'server') {
+            setPort((prev) => {
+                const trimmed = prev.trim();
+                if (!trimmed || DB_DEFAULT_PORTS.includes(trimmed)) {
+                    return defaultPortForCategory('server');
+                }
+                return prev;
+            });
+        } else if (next === 'database') {
+            setPort((prev) => {
+                const trimmed = prev.trim();
+                if (!trimmed || trimmed === '22') {
+                    return defaultPortForCategory('database', dbEngine);
+                }
+                return prev;
+            });
+        }
+    };
+
+    const handleDbEngineChange = (nextEngine: string) => {
+        const previousDefault = defaultPortForCategory('database', dbEngine);
+        setDbEngine(nextEngine);
+        if (category !== 'database') return;
+        setPort((prev) => {
+            const trimmed = prev.trim();
+            if (!trimmed || trimmed === previousDefault) {
+                return defaultPortForCategory('database', nextEngine);
+            }
+            return prev;
+        });
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
@@ -91,6 +149,13 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                     totpSecretClear: totpSecret || null,
                     url: url || null,
                     category,
+                    tags,
+                    host: host.trim() || null,
+                    port: port.trim() || null,
+                    dbEngine: category === 'database' ? dbEngine || null : null,
+                    dbName: category === 'database' ? dbName.trim() || null : null,
+                    sshPrivateKeyClear:
+                        category === 'server' && sshPrivateKey.trim() ? sshPrivateKey : null,
                     isFavorite: false,
                 },
             });
@@ -101,6 +166,17 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
             setLoading(false);
         }
     };
+
+    const showWebsite =
+        category === 'login' ||
+        category === 'other' ||
+        category === 'secure_note' ||
+        url.trim() !== '';
+    const showTotp =
+        category === 'login' ||
+        category === 'other' ||
+        category === 'server' ||
+        totpSecret.trim() !== '';
 
     return (
         <div className="h-full flex flex-col">
@@ -129,6 +205,20 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
             </div>
 
             <div className="flex-1 overflow-auto">
+                <Panel title={t.create.section_organization}>
+                    <Field label={t.create.label_category}>
+                        <CategorySelector value={category} onChange={handleCategoryChange} />
+                    </Field>
+                    <Field label={t.create.label_tags}>
+                        <TagInput
+                            value={tags}
+                            onChange={setTags}
+                            suggestions={existingTags}
+                            placeholder={t.create.placeholder_tags}
+                        />
+                    </Field>
+                </Panel>
+
                 <Panel title={t.detail.section_credentials}>
                     <Field label={t.create.label_title} required>
                         <Input
@@ -226,31 +316,104 @@ export default function CreateEntry({ onBack, onSuccess }: CreateEntryProps) {
                             </div>
                         </div>
                     </Field>
-                    <Field label={t.create.label_website}>
-                        <Input
-                            value={url}
-                            onChange={(e) => setUrl(e.target.value)}
-                            placeholder={t.create.placeholder_website}
-                            className="h-8"
-                        />
-                    </Field>
-                    <Field label={t.create.label_category}>
-                        <CategorySelector value={category} onChange={setCategory} />
-                    </Field>
+                    {showWebsite && (
+                        <Field label={t.create.label_website}>
+                            <Input
+                                value={url}
+                                onChange={(e) => setUrl(e.target.value)}
+                                placeholder={t.create.placeholder_website}
+                                className="h-8"
+                            />
+                        </Field>
+                    )}
                 </Panel>
 
-                <Panel title={t.detail.section_2fa}>
-                    <Field label={t.create.label_totp}>
-                        <Input
-                            value={totpSecret}
-                            onChange={(e) =>
-                                setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())
-                            }
-                            placeholder={t.create.placeholder_totp}
-                            className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
-                        />
-                    </Field>
-                </Panel>
+                {category === 'server' && (
+                    <Panel title={t.create.section_server}>
+                        <Field label={t.create.label_host}>
+                            <Input
+                                value={host}
+                                onChange={(e) => setHost(e.target.value)}
+                                placeholder={t.create.placeholder_host}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.create.label_port}>
+                            <Input
+                                value={port}
+                                onChange={(e) => setPort(e.target.value)}
+                                placeholder={t.create.placeholder_port}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.create.label_ssh_key} align="start">
+                            <textarea
+                                className="w-full bg-transparent font-mono text-[12px] min-h-[96px] resize-y leading-relaxed focus-visible:outline-none"
+                                value={sshPrivateKey}
+                                onChange={(e) => setSshPrivateKey(e.target.value)}
+                                placeholder={t.create.placeholder_ssh_key}
+                                spellCheck={false}
+                            />
+                        </Field>
+                    </Panel>
+                )}
+
+                {category === 'database' && (
+                    <Panel title={t.create.section_database}>
+                        <Field label={t.create.label_db_engine}>
+                            <select
+                                value={dbEngine}
+                                onChange={(e) => handleDbEngineChange(e.target.value)}
+                                className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                            >
+                                {DB_ENGINES.map((engine) => (
+                                    <option key={engine.id} value={engine.id}>
+                                        {engine.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </Field>
+                        <Field label={t.create.label_host}>
+                            <Input
+                                value={host}
+                                onChange={(e) => setHost(e.target.value)}
+                                placeholder={t.create.placeholder_host}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.create.label_port}>
+                            <Input
+                                value={port}
+                                onChange={(e) => setPort(e.target.value)}
+                                placeholder={t.create.placeholder_port}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.create.label_db_name}>
+                            <Input
+                                value={dbName}
+                                onChange={(e) => setDbName(e.target.value)}
+                                placeholder={t.create.placeholder_db_name}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                    </Panel>
+                )}
+
+                {showTotp && (
+                    <Panel title={t.detail.section_2fa}>
+                        <Field label={t.create.label_totp}>
+                            <Input
+                                value={totpSecret}
+                                onChange={(e) =>
+                                    setTotpSecret(e.target.value.replace(/\s/g, '').toUpperCase())
+                                }
+                                placeholder={t.create.placeholder_totp}
+                                className="h-8 font-mono tracking-widest placeholder:tracking-normal placeholder:font-sans"
+                            />
+                        </Field>
+                    </Panel>
+                )}
 
                 <Panel title={t.detail.section_notes}>
                     <div className="px-4 py-3">

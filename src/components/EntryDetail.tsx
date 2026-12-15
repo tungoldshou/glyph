@@ -18,6 +18,7 @@ import {
     RotateCcw,
     ExternalLink,
     ArrowBigUp,
+    Tag,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { translations } from '@/lib/i18n';
@@ -26,15 +27,24 @@ import { toast } from 'sonner';
 import PasswordGenerator from './PasswordGenerator';
 import { checkPasswordStrength } from '@/lib/password';
 import { copyToClipboardSafely } from '@/lib/clipboard';
-import CategorySelector from './CategorySelector';
+import CategorySelector, { CATEGORIES } from './CategorySelector';
+import { TagInput } from './TagInput';
 import { cn } from '@/lib/utils';
 import { createPortal } from 'react-dom';
 import { useCapsLock } from '@/hooks/useCapsLock';
+import {
+    DB_ENGINES,
+    buildDatabaseDsn,
+    buildSafeCliCommand,
+    dbEngineLabel,
+    defaultPortForCategory,
+} from '@/lib/ops';
 
 interface EntryDetailProps {
     id: string;
     onBack: () => void;
     onDelete: () => void;
+    existingTags?: string[];
 }
 
 interface DetailData {
@@ -50,9 +60,32 @@ interface DetailData {
     deleted_at: string | null;
     created_at?: string | null;
     updated_at: string;
+    tags?: string[];
+    host?: string | null;
+    port?: string | null;
+    db_engine?: string | null;
+    db_name?: string | null;
+    ssh_private_key_decrypted?: string | null;
 }
 
-const EMPTY_EDIT_FORM = {
+interface EditForm {
+    title: string;
+    username: string;
+    password: string;
+    url: string;
+    notes: string;
+    totpSecret: string;
+    category: string;
+    isFavorite: boolean;
+    tags: string[];
+    host: string;
+    port: string;
+    dbEngine: string;
+    dbName: string;
+    sshPrivateKey: string;
+}
+
+const EMPTY_EDIT_FORM: EditForm = {
     title: '',
     username: '',
     password: '',
@@ -61,7 +94,17 @@ const EMPTY_EDIT_FORM = {
     totpSecret: '',
     category: 'login',
     isFavorite: false,
+    tags: [],
+    host: '',
+    port: '',
+    dbEngine: 'mysql',
+    dbName: '',
+    sshPrivateKey: '',
 };
+
+const DB_DEFAULT_PORTS: string[] = DB_ENGINES.map((engine) => engine.defaultPort).filter(
+    (port) => port.length > 0
+);
 
 const SAFE_URL_PROTOCOLS = ['http:', 'https:', 'mailto:'];
 
@@ -79,9 +122,7 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
             <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground mb-2 px-1">
                 {title}
             </h3>
-            <div className="border border-border rounded-lg bg-panel overflow-hidden">
-                {children}
-            </div>
+            <div className="border border-border rounded-lg bg-panel">{children}</div>
         </div>
     );
 }
@@ -90,14 +131,28 @@ function Field({
     label,
     children,
     actions,
+    align = 'center',
 }: {
     label: string;
     children: React.ReactNode;
     actions?: React.ReactNode;
+    align?: 'center' | 'start';
 }) {
     return (
-        <div className="group flex items-center gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]">
-            <div className="w-20 shrink-0 text-[12px] text-muted-foreground">{label}</div>
+        <div
+            className={cn(
+                'group flex gap-4 px-4 py-3 border-b border-border last:border-0 min-h-[52px]',
+                align === 'start' ? 'items-start' : 'items-center'
+            )}
+        >
+            <div
+                className={cn(
+                    'w-20 shrink-0 text-[12px] text-muted-foreground',
+                    align === 'start' && 'pt-1'
+                )}
+            >
+                {label}
+            </div>
             <div className="flex-1 min-w-0 text-[13.5px]">{children}</div>
             {actions && (
                 <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
@@ -108,15 +163,16 @@ function Field({
     );
 }
 
-export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) {
+export default function EntryDetail({ id, onBack, onDelete, existingTags }: EntryDetailProps) {
     const [data, setData] = useState<DetailData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [showPassword, setShowPassword] = useState(false);
+    const [showSshKey, setShowSshKey] = useState(false);
     const [deleteConfirm, setDeleteConfirm] = useState(false);
 
     const [isEditing, setIsEditing] = useState(false);
-    const [editForm, setEditForm] = useState(EMPTY_EDIT_FORM);
+    const [editForm, setEditForm] = useState<EditForm>(EMPTY_EDIT_FORM);
     const [saving, setSaving] = useState(false);
     const [showGenerator, setShowGenerator] = useState(false);
     const generatorBtnRef = useRef<HTMLButtonElement>(null);
@@ -142,6 +198,7 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         try {
             const res = await invoke<DetailData>('get_entry', { id });
             setData(res);
+            setShowSshKey(false);
         } catch (e) {
             setError(String(e));
         } finally {
@@ -167,7 +224,14 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
             totpSecret: data.totp_secret_decrypted || '',
             category: data.category || 'login',
             isFavorite: data.is_favorite,
+            tags: data.tags ?? [],
+            host: data.host || '',
+            port: data.port || '',
+            dbEngine: data.db_engine || 'mysql',
+            dbName: data.db_name || '',
+            sshPrivateKey: data.ssh_private_key_decrypted || '',
         });
+        setShowSshKey(false);
         setIsEditing(true);
     };
 
@@ -175,6 +239,39 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
         setIsEditing(false);
         setEditForm(EMPTY_EDIT_FORM);
         setShowGenerator(false);
+    };
+
+    const handleEditCategoryChange = (next: string) => {
+        setEditForm((form) => {
+            if (form.category === next) return form;
+            let nextPort = form.port;
+            if (next === 'server') {
+                const trimmed = form.port.trim();
+                if (!trimmed || DB_DEFAULT_PORTS.includes(trimmed)) {
+                    nextPort = defaultPortForCategory('server');
+                }
+            } else if (next === 'database') {
+                const trimmed = form.port.trim();
+                if (!trimmed || trimmed === '22') {
+                    nextPort = defaultPortForCategory('database', form.dbEngine);
+                }
+            }
+            return { ...form, category: next, port: nextPort };
+        });
+    };
+
+    const handleEditDbEngineChange = (nextEngine: string) => {
+        setEditForm((form) => {
+            const previousDefault = defaultPortForCategory('database', form.dbEngine);
+            let nextPort = form.port;
+            if (form.category === 'database') {
+                const trimmed = form.port.trim();
+                if (!trimmed || trimmed === previousDefault) {
+                    nextPort = defaultPortForCategory('database', nextEngine);
+                }
+            }
+            return { ...form, dbEngine: nextEngine, port: nextPort };
+        });
     };
 
     // Build the TOTP object once per secret instead of once per second, and
@@ -299,6 +396,16 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                     totpSecretClear: editForm.totpSecret || null,
                     url: editForm.url || null,
                     category: editForm.category,
+                    tags: editForm.tags,
+                    host: editForm.host.trim() || null,
+                    port: editForm.port.trim() || null,
+                    dbEngine: editForm.category === 'database' ? editForm.dbEngine || null : null,
+                    dbName:
+                        editForm.category === 'database' ? editForm.dbName.trim() || null : null,
+                    sshPrivateKeyClear:
+                        editForm.category === 'server' && editForm.sshPrivateKey.trim()
+                            ? editForm.sshPrivateKey
+                            : null,
                     isFavorite: editForm.isFavorite,
                 },
             });
@@ -343,6 +450,24 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
     if (!data) return null;
 
     const isTrash = !!data.deleted_at;
+    const isOpsCategory = data.category === 'server' || data.category === 'database';
+    const showConnection = isOpsCategory || !!(data.host && data.host.trim());
+    const sshKey = data.ssh_private_key_decrypted || '';
+    const showSshKeyPanel = data.category === 'server' && !!sshKey;
+    const cliCommand = buildSafeCliCommand(data);
+    const dsn =
+        data.category === 'database'
+            ? buildDatabaseDsn({ ...data, password: data.password_decrypted })
+            : null;
+    const categoryMeta = CATEGORIES.find((cat) => cat.id === (data.category || 'login'));
+    const categoryLabel = categoryMeta
+        ? t.create[categoryMeta.labelKey]
+        : data.category || t.create.cat_login;
+    const showEditWebsite =
+        editForm.category === 'login' ||
+        editForm.category === 'other' ||
+        editForm.category === 'secure_note' ||
+        editForm.url.trim() !== '';
 
     return (
         <div className="h-full flex flex-col">
@@ -352,125 +477,165 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                 </div>
             )}
 
-            <div className="flex items-start justify-between mb-6 gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={onBack}
-                        className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1 shrink-0"
-                    >
-                        <ArrowLeft className="h-4 w-4" />
-                    </Button>
+            <div className="mb-6">
+                <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={onBack}
+                            className="h-7 w-7 text-muted-foreground hover:text-foreground -ml-1 shrink-0"
+                        >
+                            <ArrowLeft className="h-4 w-4" />
+                        </Button>
 
-                    {!isEditing ? (
-                        <div className="flex items-center gap-2 min-w-0">
-                            <h2 className="text-[20px] font-semibold tracking-tight text-foreground truncate">
-                                {data.title}
-                            </h2>
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                className={cn(
-                                    'h-7 w-7 text-muted-foreground hover:text-brand shrink-0',
-                                    data.is_favorite && 'text-brand'
-                                )}
-                                onClick={toggleFavorite}
-                            >
-                                <Star
-                                    className={cn('h-4 w-4', data.is_favorite && 'fill-current')}
-                                />
-                            </Button>
-                        </div>
-                    ) : (
-                        <Input
-                            value={editForm.title}
-                            onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
-                            className="h-9 w-80 text-[16px] font-semibold"
-                            placeholder={t.create.label_title}
-                            autoFocus
-                        />
-                    )}
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                    {isEditing ? (
-                        <>
-                            <Button size="sm" onClick={handleSave} disabled={saving}>
-                                {saving ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                                ) : (
-                                    <Save className="h-3.5 w-3.5 mr-1.5" />
-                                )}
-                                {t.create.button_save}
-                            </Button>
-                            <Button variant="ghost" size="sm" onClick={cancelEditing}>
-                                <X className="h-3.5 w-3.5 mr-1.5" />
-                                {t.detail.button_cancel}
-                            </Button>
-                        </>
-                    ) : !deleteConfirm ? (
-                        <>
-                            {isTrash ? (
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={handleRestore}
-                                    className="gap-1.5"
-                                >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                    {t.detail.button_restore}
-                                </Button>
-                            ) : (
+                        {!isEditing ? (
+                            <div className="flex items-center gap-2 min-w-0">
+                                <h2 className="text-[20px] font-semibold tracking-tight text-foreground truncate">
+                                    {data.title}
+                                </h2>
                                 <Button
                                     variant="ghost"
                                     size="icon"
-                                    onClick={startEditing}
-                                    className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                    title={t.common.edit}
+                                    className={cn(
+                                        'h-7 w-7 text-muted-foreground hover:text-brand shrink-0',
+                                        data.is_favorite && 'text-brand'
+                                    )}
+                                    onClick={toggleFavorite}
                                 >
-                                    <Edit3 className="h-3.5 w-3.5" />
+                                    <Star
+                                        className={cn(
+                                            'h-4 w-4',
+                                            data.is_favorite && 'fill-current'
+                                        )}
+                                    />
                                 </Button>
-                            )}
-                            <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => setDeleteConfirm(true)}
-                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                                title={t.common.delete}
-                            >
-                                <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                        </>
-                    ) : (
-                        <div className="flex items-center gap-2">
-                            <span className="text-[12px] text-destructive">
-                                {isTrash
-                                    ? t.detail.confirm_permanent_delete
-                                    : t.detail.confirm_delete}
-                            </span>
-                            <Button
-                                variant="destructive"
-                                size="sm"
-                                onClick={handleDelete}
-                                className="h-8 px-2.5 text-[12px]"
-                            >
-                                {t.detail.button_delete}
-                            </Button>
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setDeleteConfirm(false)}
-                                className="h-8 px-2 text-[12px]"
-                            >
-                                {t.detail.button_cancel}
-                            </Button>
-                        </div>
-                    )}
+                            </div>
+                        ) : (
+                            <Input
+                                value={editForm.title}
+                                onChange={(e) =>
+                                    setEditForm({ ...editForm, title: e.target.value })
+                                }
+                                className="h-9 w-80 text-[16px] font-semibold"
+                                placeholder={t.create.label_title}
+                                autoFocus
+                            />
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        {isEditing ? (
+                            <>
+                                <Button size="sm" onClick={handleSave} disabled={saving}>
+                                    {saving ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                                    ) : (
+                                        <Save className="h-3.5 w-3.5 mr-1.5" />
+                                    )}
+                                    {t.create.button_save}
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={cancelEditing}>
+                                    <X className="h-3.5 w-3.5 mr-1.5" />
+                                    {t.detail.button_cancel}
+                                </Button>
+                            </>
+                        ) : !deleteConfirm ? (
+                            <>
+                                {isTrash ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={handleRestore}
+                                        className="gap-1.5"
+                                    >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                        {t.detail.button_restore}
+                                    </Button>
+                                ) : (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={startEditing}
+                                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                                        title={t.common.edit}
+                                    >
+                                        <Edit3 className="h-3.5 w-3.5" />
+                                    </Button>
+                                )}
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => setDeleteConfirm(true)}
+                                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                                    title={t.common.delete}
+                                >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                            </>
+                        ) : (
+                            <div className="flex items-center gap-2">
+                                <span className="text-[12px] text-destructive">
+                                    {isTrash
+                                        ? t.detail.confirm_permanent_delete
+                                        : t.detail.confirm_delete}
+                                </span>
+                                <Button
+                                    variant="destructive"
+                                    size="sm"
+                                    onClick={handleDelete}
+                                    className="h-8 px-2.5 text-[12px]"
+                                >
+                                    {t.detail.button_delete}
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setDeleteConfirm(false)}
+                                    className="h-8 px-2 text-[12px]"
+                                >
+                                    {t.detail.button_cancel}
+                                </Button>
+                            </div>
+                        )}
+                    </div>
                 </div>
+
+                {!isEditing && data.tags && data.tags.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-9">
+                        {data.tags.map((tag) => (
+                            <span
+                                key={tag}
+                                className="inline-flex max-w-full items-center gap-1 rounded bg-accent px-2 py-0.5 text-[11.5px] text-foreground"
+                            >
+                                <Tag className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{tag}</span>
+                            </span>
+                        ))}
+                    </div>
+                )}
             </div>
 
             <div className="flex-1 overflow-auto">
+                {isEditing && (
+                    <Panel title={t.create.section_organization}>
+                        <Field label={t.detail.label_category}>
+                            <CategorySelector
+                                value={editForm.category || 'login'}
+                                onChange={handleEditCategoryChange}
+                            />
+                        </Field>
+                        <Field label={t.detail.label_tags}>
+                            <TagInput
+                                value={editForm.tags}
+                                onChange={(tags) => setEditForm((form) => ({ ...form, tags }))}
+                                suggestions={existingTags}
+                                placeholder={t.create.placeholder_tags}
+                            />
+                        </Field>
+                    </Panel>
+                )}
+
                 <Panel title={t.detail.section_credentials || 'Login'}>
                     <Field
                         label={t.detail.label_username}
@@ -628,52 +793,266 @@ export default function EntryDetail({ id, onBack, onDelete }: EntryDetailProps) 
                         )}
                     </Field>
 
-                    <Field
-                        label={t.detail.label_website}
-                        actions={
-                            !isEditing && data.url ? (
+                    {(!isEditing || showEditWebsite) && (
+                        <Field
+                            label={t.detail.label_website}
+                            actions={
+                                !isEditing && data.url ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => copyToClipboard(data.url!)}
+                                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <Copy className="h-3.5 w-3.5" />
+                                    </Button>
+                                ) : undefined
+                            }
+                        >
+                            {isEditing ? (
+                                <Input
+                                    value={editForm.url}
+                                    onChange={(e) =>
+                                        setEditForm({ ...editForm, url: e.target.value })
+                                    }
+                                    className="h-8"
+                                    placeholder={t.create.placeholder_website}
+                                />
+                            ) : data.url ? (
+                                <button
+                                    className="flex items-center gap-1.5 hover:underline truncate w-full text-left"
+                                    onClick={handleOpenUrl}
+                                >
+                                    <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                    <span className="truncate">{data.url}</span>
+                                </button>
+                            ) : (
+                                <span className="text-muted-foreground/60">—</span>
+                            )}
+                        </Field>
+                    )}
+
+                    {!isEditing && (
+                        <Field label={t.detail.label_category}>
+                            <span>{categoryLabel}</span>
+                        </Field>
+                    )}
+                </Panel>
+
+                {isEditing && editForm.category === 'server' && (
+                    <Panel title={t.detail.section_connection}>
+                        <Field label={t.detail.label_host}>
+                            <Input
+                                value={editForm.host}
+                                onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
+                                placeholder={t.create.placeholder_host}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.detail.label_port}>
+                            <Input
+                                value={editForm.port}
+                                onChange={(e) => setEditForm({ ...editForm, port: e.target.value })}
+                                placeholder={t.create.placeholder_port}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.detail.label_ssh_key} align="start">
+                            <textarea
+                                className="w-full bg-transparent font-mono text-[12px] min-h-[96px] resize-y leading-relaxed focus-visible:outline-none"
+                                value={editForm.sshPrivateKey}
+                                onChange={(e) =>
+                                    setEditForm({ ...editForm, sshPrivateKey: e.target.value })
+                                }
+                                placeholder={t.create.placeholder_ssh_key}
+                                spellCheck={false}
+                            />
+                        </Field>
+                    </Panel>
+                )}
+
+                {isEditing && editForm.category === 'database' && (
+                    <Panel title={t.detail.section_connection}>
+                        <Field label={t.detail.label_db_engine}>
+                            <select
+                                value={editForm.dbEngine}
+                                onChange={(e) => handleEditDbEngineChange(e.target.value)}
+                                className="h-8 w-full rounded-md border border-input bg-transparent px-2 text-[13px] focus-visible:outline-none focus-visible:ring-1.5 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                            >
+                                {DB_ENGINES.map((engine) => (
+                                    <option key={engine.id} value={engine.id}>
+                                        {engine.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </Field>
+                        <Field label={t.detail.label_host}>
+                            <Input
+                                value={editForm.host}
+                                onChange={(e) => setEditForm({ ...editForm, host: e.target.value })}
+                                placeholder={t.create.placeholder_host}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.detail.label_port}>
+                            <Input
+                                value={editForm.port}
+                                onChange={(e) => setEditForm({ ...editForm, port: e.target.value })}
+                                placeholder={t.create.placeholder_port}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                        <Field label={t.detail.label_db_name}>
+                            <Input
+                                value={editForm.dbName}
+                                onChange={(e) =>
+                                    setEditForm({ ...editForm, dbName: e.target.value })
+                                }
+                                placeholder={t.create.placeholder_db_name}
+                                className="h-8 font-mono"
+                            />
+                        </Field>
+                    </Panel>
+                )}
+
+                {!isEditing && showConnection && (
+                    <Panel title={t.detail.section_connection}>
+                        {data.category === 'database' && (
+                            <Field label={t.detail.label_db_engine}>
+                                <span>{dbEngineLabel(data.db_engine)}</span>
+                            </Field>
+                        )}
+                        <Field
+                            label={t.detail.label_host}
+                            actions={
+                                data.host ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => copyToClipboard(data.host!)}
+                                        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                    >
+                                        <Copy className="h-3.5 w-3.5" />
+                                    </Button>
+                                ) : undefined
+                            }
+                        >
+                            <span className="font-mono truncate select-all block">
+                                {data.host || <span className="text-muted-foreground/60">—</span>}
+                            </span>
+                        </Field>
+                        <Field label={t.detail.label_port}>
+                            <span className="font-mono select-all block">
+                                {data.port || <span className="text-muted-foreground/60">—</span>}
+                            </span>
+                        </Field>
+                        {data.category === 'database' && (
+                            <Field
+                                label={t.detail.label_db_name}
+                                actions={
+                                    data.db_name ? (
+                                        <Button
+                                            variant="ghost"
+                                            size="icon"
+                                            onClick={() => copyToClipboard(data.db_name!)}
+                                            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                        >
+                                            <Copy className="h-3.5 w-3.5" />
+                                        </Button>
+                                    ) : undefined
+                                }
+                            >
+                                <span className="font-mono truncate select-all block">
+                                    {data.db_name || (
+                                        <span className="text-muted-foreground/60">—</span>
+                                    )}
+                                </span>
+                            </Field>
+                        )}
+
+                        {cliCommand && (
+                            <div className="px-4 py-3 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[12px] text-muted-foreground">
+                                        {t.dashboard.label_cli}
+                                    </span>
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2.5 text-[12px]"
+                                        onClick={() => copyToClipboard(cliCommand)}
+                                    >
+                                        <Copy className="h-3.5 w-3.5 mr-1.5" />
+                                        {t.detail.copy_cli}
+                                    </Button>
+                                </div>
+                                <code className="block rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px] break-all whitespace-pre-wrap select-all text-foreground">
+                                    {cliCommand}
+                                </code>
+                                <p className="text-[11px] text-muted-foreground">
+                                    {t.detail.cli_safe_hint}
+                                </p>
+                            </div>
+                        )}
+
+                        {data.category === 'database' && dsn && (
+                            <div className="border-t border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-[11px] text-muted-foreground">
+                                    {t.detail.dsn_warning_hint}
+                                </p>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2.5 text-[12px]"
+                                    onClick={() => copyToClipboard(dsn)}
+                                >
+                                    <Copy className="h-3.5 w-3.5 mr-1.5" />
+                                    {t.detail.copy_dsn}
+                                </Button>
+                            </div>
+                        )}
+                    </Panel>
+                )}
+
+                {!isEditing && showSshKeyPanel && (
+                    <Panel title={t.detail.section_ssh_key}>
+                        <div className="px-4 py-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
                                 <Button
                                     variant="ghost"
-                                    size="icon"
-                                    onClick={() => copyToClipboard(data.url!)}
-                                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                    size="sm"
+                                    className="h-7 px-2 text-[12px] text-muted-foreground hover:text-foreground"
+                                    onClick={() => setShowSshKey((v) => !v)}
                                 >
-                                    <Copy className="h-3.5 w-3.5" />
+                                    {showSshKey ? (
+                                        <EyeOff className="h-3.5 w-3.5 mr-1.5" />
+                                    ) : (
+                                        <Eye className="h-3.5 w-3.5 mr-1.5" />
+                                    )}
+                                    {showSshKey ? t.detail.hide_ssh_key : t.detail.show_ssh_key}
                                 </Button>
-                            ) : undefined
-                        }
-                    >
-                        {isEditing ? (
-                            <Input
-                                value={editForm.url}
-                                onChange={(e) => setEditForm({ ...editForm, url: e.target.value })}
-                                className="h-8"
-                                placeholder={t.create.placeholder_website}
-                            />
-                        ) : data.url ? (
-                            <button
-                                className="flex items-center gap-1.5 hover:underline truncate w-full text-left"
-                                onClick={handleOpenUrl}
-                            >
-                                <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                <span className="truncate">{data.url}</span>
-                            </button>
-                        ) : (
-                            <span className="text-muted-foreground/60">—</span>
-                        )}
-                    </Field>
-
-                    <Field label={t.detail.label_category}>
-                        {isEditing ? (
-                            <CategorySelector
-                                value={editForm.category || 'login'}
-                                onChange={(val) => setEditForm({ ...editForm, category: val })}
-                            />
-                        ) : (
-                            <span className="capitalize">{data.category || 'Login'}</span>
-                        )}
-                    </Field>
-                </Panel>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2.5 text-[12px]"
+                                    onClick={() => copyToClipboard(sshKey)}
+                                >
+                                    <Copy className="h-3.5 w-3.5 mr-1.5" />
+                                    {t.detail.copy_ssh_key}
+                                </Button>
+                            </div>
+                            {showSshKey ? (
+                                <pre className="font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 p-3 max-h-64 overflow-auto select-all text-foreground">
+                                    {sshKey}
+                                </pre>
+                            ) : (
+                                <p className="text-[12px] font-mono text-muted-foreground tracking-widest">
+                                    ••••••••••••••••••••••••••••
+                                </p>
+                            )}
+                        </div>
+                    </Panel>
+                )}
 
                 {(isEditing || data.totp_secret_decrypted) && (
                     <Panel title={t.detail.section_2fa || 'Two-Factor'}>

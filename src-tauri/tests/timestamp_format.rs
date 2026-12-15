@@ -114,6 +114,12 @@ fn sample_row(vault_id: &str, id: &str) -> NewEntryRow {
         url: None,
         category: None,
         is_favorite: false,
+        tags: None,
+        host: None,
+        port: None,
+        db_engine: None,
+        db_name: None,
+        encrypted_ssh_key: None,
     }
 }
 

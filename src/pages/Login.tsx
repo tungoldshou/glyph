@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { checkPasswordStrength } from '@/lib/password';
 import { cn } from '@/lib/utils';
 import { useCapsLock } from '@/hooks/useCapsLock';
+import { UpdateTriggerButton } from '@/components/UpdateBanner';
 import {
     backupKindLabel,
     formatBackupSize,
@@ -371,6 +372,8 @@ export default function Login({ isSetup, onSuccess }: LoginProps) {
                     {t.login.footer}
                 </p>
             </footer>
+
+            <UpdateTriggerButton variant="login" className="fixed bottom-4 right-4 z-10" />
 
             {showRestore && (
                 <div

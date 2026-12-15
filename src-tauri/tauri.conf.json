@@ -25,6 +25,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": false,
     "targets": "all",
     "icon": [
       "icons/32x32.png",
@@ -35,6 +36,14 @@
     ],
     "macOS": {
       "entitlements": "Entitlements.plist"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyQ0Q1OERCNzM1MDVGMDYKUldRR1gxQnoyMWpOa2kwcUVhUlpmOG1sRHJUSnVIcU1wakFWMDVrY2JqL3pRd0FUbmpJZEwrQkMK",
+      "endpoints": [
+        "https://github.com/tungoldshou/glyph/releases/latest/download/latest.json"
+      ]
     }
   }
 }

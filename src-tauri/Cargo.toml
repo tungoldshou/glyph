@@ -29,10 +29,15 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
 csv = "1.4"
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2.4.4"
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-fs = "2.8.0"
 base64 = "0.22.1"
 tauri-plugin-clipboard-manager = "2.3.2"
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+hmac = "0.12"
 zeroize = { version = "1.8", features = ["derive"] }
 sha2 = "0.10"
 
