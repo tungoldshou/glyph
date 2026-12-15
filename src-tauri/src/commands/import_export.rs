@@ -706,8 +706,7 @@ pub async fn import_csv_into(
             None => match &default_project {
                 Some(pid) => pid.clone(),
                 None => {
-                    let pid =
-                        crate::commands::default_project_id(&mut *tx, &vault_id).await?;
+                    let pid = crate::commands::default_project_id(&mut tx, &vault_id).await?;
                     default_project = Some(pid.clone());
                     pid
                 }

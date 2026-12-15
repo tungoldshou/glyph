@@ -79,7 +79,8 @@ export const translations = {
             new_project: 'New project',
             rename_project: 'Rename',
             delete_project: 'Delete project',
-            delete_project_confirm: 'Delete this project and all its entries? Entries will be moved to Trash.',
+            delete_project_confirm:
+                'Delete this project and all its entries? Entries will be moved to Trash.',
             project_name_placeholder: 'Project name',
             no_project_selected: 'Select a project to see its categories',
             categories: 'Categories',

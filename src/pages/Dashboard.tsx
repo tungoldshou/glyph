@@ -219,8 +219,7 @@ export default function Dashboard() {
         if (view === 'favorites') {
             return allEntries.filter(
                 (e) =>
-                    e.is_favorite &&
-                    (!selectedProjectId || entryProjectId(e) === selectedProjectId)
+                    e.is_favorite && (!selectedProjectId || entryProjectId(e) === selectedProjectId)
             );
         }
         return allEntries.filter((e) => {
@@ -698,9 +697,7 @@ export default function Dashboard() {
                 if (updated > 0) {
                     const project = projects.find((item) => item.id === projectId);
                     const name = project?.name.trim() || t.sidebar.default_project;
-                    toast.success(
-                        t.dashboard.moved_to_project.replace('{project}', name)
-                    );
+                    toast.success(t.dashboard.moved_to_project.replace('{project}', name));
                     setSelectedIds((prev) => {
                         const next = new Set(prev);
                         for (const id of targets) next.delete(id);
@@ -798,8 +795,7 @@ export default function Dashboard() {
         if (view === 'trash' || e.button !== 0) return;
         const target = e.target as HTMLElement;
         if (target.closest('button, input, a, textarea, select')) return;
-        const ids =
-            selectMode && selectedIds.has(entry.id) ? Array.from(selectedIds) : [entry.id];
+        const ids = selectMode && selectedIds.has(entry.id) ? Array.from(selectedIds) : [entry.id];
         const label =
             ids.length === 1
                 ? entry.title
@@ -858,8 +854,7 @@ export default function Dashboard() {
         </button>
     );
 
-    const projectLabel = (project: Project) =>
-        project.name.trim() || t.sidebar.default_project;
+    const projectLabel = (project: Project) => project.name.trim() || t.sidebar.default_project;
     const currentProject = selectedProjectId
         ? projects.find((project) => project.id === selectedProjectId)
         : undefined;
@@ -1773,9 +1768,7 @@ export default function Dashboard() {
                     <div className="flex items-center gap-2 rounded-md border border-brand/30 bg-card px-2.5 py-1.5 text-[12px] font-medium text-foreground shadow-lg">
                         <span className="max-w-[220px] truncate">{dragState.label}</span>
                         {dragTargetProject && (
-                            <span className="text-brand">
-                                → {projectLabel(dragTargetProject)}
-                            </span>
+                            <span className="text-brand">→ {projectLabel(dragTargetProject)}</span>
                         )}
                     </div>
                 </div>

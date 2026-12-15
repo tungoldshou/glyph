@@ -228,12 +228,9 @@ pub async fn create_entry(
         .await
         .map_err(crate::errors::redact_db)?;
     let mut conn = pool.acquire().await.map_err(crate::errors::redact_db)?;
-    let project_id = crate::commands::resolve_project_id(
-        &mut conn,
-        &vault_id,
-        payload.project_id.as_deref(),
-    )
-    .await?;
+    let project_id =
+        crate::commands::resolve_project_id(&mut conn, &vault_id, payload.project_id.as_deref())
+            .await?;
     drop(conn);
 
     crate::commands::insert_entry_row(
@@ -323,12 +320,9 @@ pub async fn update_entry(
         .await
         .map_err(crate::errors::redact_db)?;
     let mut conn = pool.acquire().await.map_err(crate::errors::redact_db)?;
-    let project_id = crate::commands::resolve_project_id(
-        &mut conn,
-        &vault_id,
-        payload.project_id.as_deref(),
-    )
-    .await?;
+    let project_id =
+        crate::commands::resolve_project_id(&mut conn, &vault_id, payload.project_id.as_deref())
+            .await?;
     drop(conn);
 
     sqlx::query(
