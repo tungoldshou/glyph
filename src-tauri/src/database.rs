@@ -58,10 +58,11 @@ impl DbState {
         *lock_recover(&self.pool) = Some(pool);
     }
 
-    pub async fn close(&self) {
+    pub async fn close(&self) -> bool {
         let pool = lock_recover(&self.pool).take();
-        if let Some(p) = pool {
-            p.close().await;
+        match pool {
+            Some(p) => close_pool(&p).await,
+            None => true,
         }
     }
 
@@ -69,6 +70,51 @@ impl DbState {
     pub fn is_open(&self) -> bool {
         lock_recover(&self.pool).is_some()
     }
+}
+
+/// Shut down `pool` only after every connection has been returned to its idle
+/// queue.
+///
+/// `SqlitePool::close()` polls the idle queue, then waits on the semaphore, and
+/// stops after its last iteration. A connection that is returned to the queue
+/// just as the loop is leaving can therefore survive the close: the future
+/// resolves while that connection still holds `glyph.db`, `-wal` and `-shm`
+/// open. macOS usually schedules the return first; Linux regularly hits the
+/// window, and then a snapshot restore replaces the file under the stale
+/// connection, which can unlink the freshly restored WAL and silently drop
+/// committed rows.
+///
+/// Waiting for `num_idle() == size()` first removes that race: all returns have
+/// already happened, so the close loop has nothing left to miss. The second
+/// loop only covers a connection that was checked out while we waited; on
+/// return it sees the closed pool and closes itself. Returns `false` if the
+/// handles are still not gone, so a caller that is about to swap the database
+/// file can abort instead of restoring under a live connection.
+pub async fn close_pool(pool: &SqlitePool) -> bool {
+    // Bounded yielding rather than a wall-clock sleep: a return-to-pool task is
+    // spawned on the current runtime, so one yield lets it make progress, and a
+    // hung query should not block shutdown forever.
+    for _ in 0..1000 {
+        if pool.num_idle() >= pool.size() as usize {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    pool.close().await;
+
+    for _ in 0..1000 {
+        if pool.size() == 0 {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    eprintln!(
+        "[glyph::db] pool still reports {} open connection(s) after close",
+        pool.size()
+    );
+    false
 }
 
 pub const DB_FILENAME: &str = "glyph.db";
@@ -549,7 +595,9 @@ pub async fn migrate_plaintext_to_sqlcipher(
         .map_err(|e| format!("detach: {}", e))?;
 
     drop(conn);
-    plain_pool.close().await;
+    if !close_pool(&plain_pool).await {
+        return Err("plaintext database still has open connections; refusing to swap files".into());
+    }
 
     // The plaintext pool ran in WAL mode; make sure no sidecar from that era
     // survives the swap, or SQLite would try to replay it into the encrypted

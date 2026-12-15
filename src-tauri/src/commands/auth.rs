@@ -55,7 +55,7 @@ pub async fn register_user(
     .await
     .map_err(crate::errors::redact_db)?;
 
-    pool.close().await;
+    let _ = crate::database::close_pool(&pool).await;
     Ok(())
 }
 
@@ -89,18 +89,20 @@ pub async fn login(
                 sqlx::Row::get(&r, "key_salt"),
             ),
             None => {
-                plain_pool.close().await;
+                let _ = crate::database::close_pool(&plain_pool).await;
                 return Err("Vault not initialized".into());
             }
         };
 
         if !encryption::verify_password(&password, &hash) {
-            plain_pool.close().await;
+            let _ = crate::database::close_pool(&plain_pool).await;
             return Ok(false);
         }
 
         let data_key = EncryptionKey::new(encryption::derive_key(&password, &key_salt)?);
-        plain_pool.close().await;
+        if !crate::database::close_pool(&plain_pool).await {
+            return Err("Could not close the plaintext database; try again".into());
+        }
 
         crate::database::migrate_plaintext_to_sqlcipher(&app_handle, &db_path, &password).await?;
 
@@ -108,7 +110,10 @@ pub async fn login(
             .await
             .map_err(crate::errors::redact_db)?;
 
-        db.close().await;
+        if !db.close().await {
+            state.clear();
+            return Err("Could not close the old database connection; try again".into());
+        }
         db.set(pool);
         state.set_key(data_key);
         return Ok(true);
@@ -139,13 +144,13 @@ pub async fn login(
             sqlx::Row::get(&r, "key_salt"),
         ),
         None => {
-            pool.close().await;
+            let _ = crate::database::close_pool(&pool).await;
             return Err("Vault not initialized".into());
         }
     };
 
     if !encryption::verify_password(&password, &hash) {
-        pool.close().await;
+        let _ = crate::database::close_pool(&pool).await;
         // The file opened with this passphrase but the stored hash does not
         // match it: the vault was rekeyed without re-encrypting the auth row,
         // or the metadata was tampered with. Reporting a plain "wrong password"
@@ -157,7 +162,10 @@ pub async fn login(
     let data_key = EncryptionKey::new(encryption::derive_key(&password, &key_salt)?);
 
     // Drop any pool left over from a previous session before installing this one.
-    db.close().await;
+    if !db.close().await {
+        state.clear();
+        return Err("Could not close the old database connection; try again".into());
+    }
     db.set(pool);
     state.set_key(data_key);
     Ok(true)

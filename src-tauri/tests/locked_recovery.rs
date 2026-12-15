@@ -116,7 +116,10 @@ async fn locked_snapshot_carries_the_wal_so_no_recent_write_is_lost() {
         "the open pool should be holding committed frames in a -wal sidecar"
     );
     fs::copy(&wal, database::sidecar_path(&crashed_db, "-wal")).unwrap();
-    pool.close().await;
+    assert!(
+        database::close_pool(&pool).await,
+        "the pool must release its file handles before snapshotting"
+    );
 
     // A naive snapshot (main file only) loses the entries: they are still only in
     // the log.
@@ -147,7 +150,10 @@ async fn locked_snapshot_carries_the_wal_so_no_recent_write_is_lost() {
 async fn restore_snapshot_set_replaces_the_main_file_and_clears_stale_sidecars() {
     let dir = tmp_dir("restore-set");
     let (pool, db_path) = seeded_vault(&dir, &["alpha"]).await;
-    pool.close().await;
+    assert!(
+        database::close_pool(&pool).await,
+        "the pool must release its file handles before snapshotting"
+    );
 
     let snapshot = dir.join("snapshot.db");
     database::snapshot_to_file(None, &db_path, &snapshot)
@@ -182,7 +188,10 @@ async fn restore_snapshot_set_replaces_the_main_file_and_clears_stale_sidecars()
     .execute(&pool)
     .await
     .unwrap();
-    pool.close().await;
+    assert!(
+        database::close_pool(&pool).await,
+        "the pool must release its file handles before restoring"
+    );
     assert_eq!(count_entries_best_effort(&db_path).await, 2);
 
     database::restore_snapshot_set(&snapshot, &db_path).expect("rollback should succeed");
@@ -227,9 +236,75 @@ async fn count_entries_best_effort(db_path: &Path) -> i64 {
                 .fetch_one(&pool)
                 .await
                 .unwrap_or(0);
-            pool.close().await;
+            assert!(
+                database::close_pool(&pool).await,
+                "the pool must release its file handles before the next open"
+            );
             n
         }
         Err(_) => 0,
     }
+}
+
+/// Closing a pool must not return while SQLite still has the database file
+/// open. If it does, a restore that follows can replace `glyph.db` under the
+/// stale connection and lose the newly installed `-wal`.
+///
+/// The race is timing-dependent and used to show up on Linux only, so this
+/// test repeats the query-then-close sequence and, on Linux, checks the real
+/// file descriptors instead of relying on `Pool::size()` alone.
+#[tokio::test]
+async fn close_pool_releases_every_database_handle() {
+    let dir = tmp_dir("pool-close");
+    for i in 0..20 {
+        let db_path = dir.join(format!("plain-{i}.db"));
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let one: i64 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(one, 1);
+
+        assert!(
+            database::close_pool(&pool).await,
+            "pool {i} did not release its connections"
+        );
+        assert_eq!(pool.size(), 0, "pool {i} still counts open connections");
+
+        #[cfg(target_os = "linux")]
+        {
+            let open = open_fds_for(&db_path);
+            assert!(
+                open.is_empty(),
+                "pool {i} left database handles open: {:?}",
+                open
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+fn open_fds_for(db_path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc/self/fd") {
+        for entry in entries.flatten() {
+            if let Ok(target) = fs::read_link(entry.path()) {
+                if target.starts_with(db_path) {
+                    out.push(target);
+                }
+            }
+        }
+    }
+    out
 }

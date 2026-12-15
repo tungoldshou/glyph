@@ -541,8 +541,13 @@ pub async fn restore_vault_from_backup(
         pre_restore_created = true;
     }
 
-    // Stop the pool before swapping the file out from under it.
-    db.close().await;
+    // Stop the pool before swapping the file out from under it. If SQLite still
+    // holds an open handle, abort: replacing the file would race a stale
+    // connection and can lose the restored WAL.
+    if !db.close().await {
+        state.clear();
+        return Err("could not close the vault before restore; try again".into());
+    }
 
     // Validate a staged copy before the live file is touched: a backup that
     // fails the header check is rejected here, having cost the user nothing. The

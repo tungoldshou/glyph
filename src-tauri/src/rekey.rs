@@ -360,8 +360,11 @@ pub async fn atomic_change_master_password(
 }
 
 async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> {
-    // Start from a clean slate: whatever pool is live holds the old key.
-    db.close().await;
+    // Start from a clean slate: whatever pool is live holds the old key. Do not
+    // touch the file until SQLite has actually released every handle.
+    if !db.close().await {
+        return Err("无法关闭当前数据库连接，已取消重新加密".into());
+    }
 
     // --- Step 1: rekey the file itself -------------------------------------
     let pool = crate::database::open_encrypted_pool(rekey.db_path, rekey.old_password, false)
@@ -373,7 +376,7 @@ async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> 
         crate::database::sqlcipher_pragma_key_literal(rekey.new_password)
     );
     if let Err(e) = sqlx::query(&rekey_sql).execute(&pool).await {
-        pool.close().await;
+        let _ = crate::database::close_pool(&pool).await;
         return Err(format!("rekey database file: {}", e));
     }
 
@@ -385,7 +388,9 @@ async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> 
     // database header into the `-wal` file, so deleting it would throw away the
     // rekey itself and leave a file that neither passphrase can open. Closing
     // the pool is enough: SQLite checkpoints the WAL on the last connection.
-    pool.close().await;
+    if !crate::database::close_pool(&pool).await {
+        return Err("无法关闭重新加密后的数据库连接".into());
+    }
 
     let pool = crate::database::open_encrypted_pool(rekey.db_path, rekey.new_password, false)
         .await
@@ -402,7 +407,7 @@ async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> 
     )
     .await
     {
-        pool.close().await;
+        let _ = crate::database::close_pool(&pool).await;
         return Err(e);
     }
 
@@ -411,7 +416,9 @@ async fn run_rekey(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> 
 }
 
 async fn rollback(db: &DbState, rekey: &AtomicRekey<'_>) -> Result<(), String> {
-    db.close().await;
+    if !db.close().await {
+        return Err("无法关闭当前数据库连接，已取消回滚".into());
+    }
     let pool =
         crate::database::restore_snapshot(rekey.db_path, rekey.snapshot_path, rekey.old_password)
             .await?;
