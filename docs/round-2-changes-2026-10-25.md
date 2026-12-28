@@ -39,7 +39,7 @@
 现在查 `SELECT id, title, username, url, encrypted_password`，解密后建
 `HashSet<(String, Option<String>, Option<String>, Option<String>)>`。
 
-> **当前实现补注**：以上 4 元组是 2026-10-25 当时的实现；当前代码已把去重键进一步加宽为 5 元组 `(title, username, url, host, password)`（`EntryIdentity`，见 `import_export.rs`，交接导入 `handover.rs` 共用同一 5 元组）。
+> **当前实现补注**：以上 4 元组是 2026-10-25 当时的实现；当前代码已把去重键进一步加宽为 5 元组 `(title, username, url, host, password)`（`EntryIdentity`，见 `import_export.rs`；`handover.rs` 也定义了相同的 5 元组 `EntryIdentity`）。
 
 **前后行为差异**：
 
