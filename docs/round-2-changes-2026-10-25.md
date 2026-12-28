@@ -30,12 +30,16 @@
 
 ---
 
-## 1. CSV 去重键从 `(title, username)` 加宽到 `(title, username, url, password)`
+> **历史快照说明**：本文记录 2026-10-25 当轮（基线 `4130305`）的改动；后续代码已有演进，当前实现以仓库为准。
+
+## 1. CSV 去重键从 `(title, username)` 加宽到 `(title, username, url, password)`（后续又加宽为 5 元组，含 `host`）
 
 **改的是哪一段**：`src-tauri/src/commands/import_export.rs` 的 `import_csv_into`。
 原来只建 `HashSet<(String, Option<String>)>`，导入前查 `SELECT id, title, username`；
 现在查 `SELECT id, title, username, url, encrypted_password`，解密后建
 `HashSet<(String, Option<String>, Option<String>, Option<String>)>`。
+
+> **当前实现补注**：以上 4 元组是 2026-10-25 当时的实现；当前代码已把去重键进一步加宽为 5 元组 `(title, username, url, host, password)`（`EntryIdentity`，见 `import_export.rs`，交接导入 `handover.rs` 共用同一 5 元组）。
 
 **前后行为差异**：
 
@@ -626,6 +630,6 @@ git checkout 06f1e42^ -- src-tauri/tests/timestamp_format.rs
 
 - 没有把另外三处快照名（`glyph_backup_*` / `pre_rekey` / `pre_sqlcipher`）也对齐到毫秒 —— 你说不动。
 - 没有改 `timestamp_format.rs` 里 `apply_migration` 的任何行为，只改注释。
-- 没有新增依赖、没有新增 tauri feature、没有改 IPC 命令面（仍是 28 条）。
+- 没有新增依赖、没有新增 tauri feature、没有改 IPC 命令面（当时仍是 28 条；当前以 `src-tauri/src/lib.rs` 的 `tauri::generate_handler![]` 为准，已注册 36 条）。
 - 没有碰用户真实金库；破坏性验证全在 `/tmp` 副本与合成 fixture 上。
 - 没有动旧迁移文件（append-only），没有新增迁移。

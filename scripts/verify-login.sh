@@ -65,6 +65,6 @@ if [ "$STATUS" -eq 0 ]; then
     echo "✅ 金库可以用这个主密码正常登录，所有条目字段都能解密。"
 else
     echo "❌ 校验失败（exit $STATUS）—— 先别做任何写操作，把上面的输出发我。"
-    echo "   升级前的留底仍在桌面：~/Desktop/glyph-safety-backup-*/"
+    echo "   可用快照/备份：~/Documents/Glyph-Migration-Backup-*/ 或应用备份目录 ~/Library/Application Support/com.glyph.app/backups/"
 fi
 exit "$STATUS"

@@ -11,14 +11,17 @@
 ## 核心特性
 
 - **本地加密金库**：SQLCipher 整库加密 + 字段级 ChaCha20-Poly1305（AAD 绑定）+ Argon2id 密钥派生，全程离线，不上传任何数据。
-- **运维资产管理**：支持平台（`login`）、服务器（`server`）、数据库（`database`）、安全笔记（`secure_note`）、其他（`other`）5 类资产；自由标签（Tags）分类；服务器/数据库结构化字段（主机、端口、引擎、库名、SSH 私钥）；一键安全复制 CLI 命令与 DSN 连接串（Shell 元字符自动转义）。
-- **运维交接导出**：将选中条目导出为离线加密 HTML 包、Markdown 或 CSV；加密 HTML 可在另一台设备通过临时口令导入还原。
+- **运维资产管理**：5 类固定二级分类——登录信息（`login`）、服务器（`server`）、数据库（`database`）、安全笔记（`secure_note`）、其他（`other`）；自由标签（Tags）分类；服务器/数据库结构化字段（主机、端口、引擎、库名、SSH 私钥）；一键安全复制 CLI 命令与 DSN 连接串（Shell 元字符自动转义）。
+- **项目分组与移动**：条目归属一级项目（默认项目 `default`，项目名同样加密存储）；支持创建、重命名、删除项目（删除项目会软删除其下全部条目），拖拽条目或选中多条后批量移动到其他项目。
+- **登录与恢复**：首次启动在登录屏设置主密码，已有金库则登录解锁；登录后如检测到旧版密钥盐会自动升级到现代 v3 自校准 Argon2id 盐；忘记密码时可在登录屏「从备份恢复」中使用应用备份恢复金库。
+- **运维交接导出**：将选中条目导出为离线加密 HTML 包、Markdown 或 CSV；Markdown/CSV 为明文导出，导出前需再次输入主密码验证；加密 HTML 需设置至少 8 位临时口令，可在另一台设备通过该口令导入还原。
 - **应用内签名自动更新**：基于 Tauri v2 的 `tauri-plugin-updater` + `tauri-plugin-process`，检查更新、下载进度、安装并重启，更新包使用 Ed25519 签名校验。
 
 ### 配置自动更新签名
 
 ```bash
-# 1) 生成密钥对（公钥写入 src-tauri/tauri.conf.json → plugins.updater.pubkey）
+# 1) 生成密钥对并打印公钥（脚本只打印，不会自动写入；需手动粘贴到
+#    src-tauri/tauri.conf.json → plugins.updater.pubkey）
 ./scripts/setup-updater-key.sh
 
 # 2) 把 ~/.tauri/glyph.key 内容与口令分别存入 GitHub Secrets：
